@@ -10,6 +10,8 @@ from typing import Any
 
 import requests
 
+TRADITIONAL_ECHO_BYTES = 2000
+
 
 @dataclass
 class ModeTotals:
@@ -78,7 +80,7 @@ def run_mode(
                     {
                         "role": "user",
                         "content": "Tool result: file content echoed in full\n"
-                        + ("x" * 2000),
+                        + ("x" * TRADITIONAL_ECHO_BYTES),
                     }
                 )
             else:
