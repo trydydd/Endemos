@@ -102,7 +102,7 @@ def print_summary(traditional: ModeTotals, endemos: ModeTotals) -> None:
     print(f"{'mode':<12}{'prompt':>12}{'completion':>14}{'total':>12}")
     print(f"{'traditional':<12}{traditional.prompt_tokens:>12}{traditional.completion_tokens:>14}{traditional.total_tokens:>12}")
     print(f"{'endemos':<12}{endemos.prompt_tokens:>12}{endemos.completion_tokens:>14}{endemos.total_tokens:>12}")
-    print(f"difference   -       -           {diff} ({pct:.2f}%)")
+    print(f"{'difference':<12}{'-':>12}{'-':>14}{f'{diff} ({pct:.2f}%)':>12}")
 
 
 def main() -> None:

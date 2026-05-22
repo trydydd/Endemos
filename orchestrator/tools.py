@@ -103,11 +103,13 @@ class ToolExecutor:
         target = self._resolve_workspace_path(dst)
         if not source.exists() or not source.is_file():
             raise ToolError(f"Source file not found: {src}")
+        src_rel = str(source.relative_to(self.workspace))
+        dst_rel = str(target.relative_to(self.workspace))
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
         return {
-            "src": str(source.relative_to(self.workspace)),
-            "dst": str(target.relative_to(self.workspace)),
+            "src": src_rel,
+            "dst": dst_rel,
         }
 
     def run_cmd(self, command: str, workdir: str | None = None) -> dict[str, Any]:
