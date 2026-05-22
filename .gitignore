@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+benchmark/benchmark_results.json
+token_usage.json
+workspace/token_usage.json

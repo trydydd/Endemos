@@ -1,0 +1,37 @@
+[
+  {
+    "name": "Single file creation",
+    "turns": [
+      "Create hello.py with a hello world function.",
+      "Now add a main guard and print output."
+    ]
+  },
+  {
+    "name": "Multi-file project creation",
+    "turns": [
+      "Create a tiny Python package with app.py and utils.py.",
+      "Add requirements.txt and a short usage example."
+    ]
+  },
+  {
+    "name": "Read and modify existing file",
+    "turns": [
+      "Read config.py and summarize the settings.",
+      "Update DEBUG to False and keep everything else unchanged."
+    ]
+  },
+  {
+    "name": "Cross-file refactor",
+    "turns": [
+      "Find all references to old function name process_data and rename to process_records.",
+      "Update imports and call sites across files."
+    ]
+  },
+  {
+    "name": "Full application scaffold",
+    "turns": [
+      "Scaffold a Flask API with one health endpoint.",
+      "Add Dockerfile and README with run instructions."
+    ]
+  }
+]
