@@ -1,0 +1,22 @@
+services:
+  endemos:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MODEL_PATH: /models/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+      CTX_SIZE: "8192"
+      LLAMA_PORT: "8080"
+      LLAMA_ENDPOINT: http://localhost:8080/v1/chat/completions
+      WORKSPACE_DIR: /workspace
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./workspace:/workspace
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
