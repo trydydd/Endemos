@@ -1,37 +1,47 @@
 [
   {
     "name": "Single file creation",
+    "fixtures": {},
     "turns": [
       "Create hello.py with a hello world function.",
-      "Now add a main guard and print output."
+      "Now add a main guard that calls the function and prints its return value."
     ]
   },
   {
     "name": "Multi-file project creation",
+    "fixtures": {},
     "turns": [
-      "Create a tiny Python package with app.py and utils.py.",
-      "Add requirements.txt and a short usage example."
+      "Create a tiny Python package: app.py with a main() function and utils.py with a helper greet(name) function.",
+      "Add a requirements.txt (just requests) and a README.md with a one-line usage example."
     ]
   },
   {
     "name": "Read and modify existing file",
+    "fixtures": {
+      "config.py": "DEBUG = True\nDATABASE_URL = 'sqlite:///app.db'\nSECRET_KEY = 'dev-key-change-me'\nMAX_RETRIES = 3\nLOG_LEVEL = 'INFO'\n"
+    },
     "turns": [
       "Read config.py and summarize the settings.",
-      "Update DEBUG to False and keep everything else unchanged."
+      "Update DEBUG to False and MAX_RETRIES to 5. Keep everything else unchanged."
     ]
   },
   {
     "name": "Cross-file refactor",
+    "fixtures": {
+      "main.py": "from utils import process_data\n\ndef run():\n    results = process_data([1, 2, 3])\n    print(results)\n\nif __name__ == '__main__':\n    run()\n",
+      "utils.py": "def process_data(items: list) -> list:\n    \"\"\"Process a list of items by doubling each value.\"\"\"\n    return [x * 2 for x in items]\n"
+    },
     "turns": [
-      "Find all references to old function name process_data and rename to process_records.",
-      "Update imports and call sites across files."
+      "Rename the function process_data to process_records in utils.py.",
+      "Update main.py so the import and call site use the new name process_records."
     ]
   },
   {
     "name": "Full application scaffold",
+    "fixtures": {},
     "turns": [
-      "Scaffold a Flask API with one health endpoint.",
-      "Add Dockerfile and README with run instructions."
+      "Scaffold a minimal Flask API in app.py with a single GET /health endpoint that returns {\"status\": \"ok\"}.",
+      "Add a Dockerfile that runs the Flask app and a README.md with build and run instructions."
     ]
   }
 ]

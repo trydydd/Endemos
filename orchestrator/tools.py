@@ -15,11 +15,12 @@ class ToolError(Exception):
 class ToolExecutor:
     """Executes filesystem and command tools within a confined workspace."""
 
+    # git is intentionally excluded: all git operations go through GitManager.
+    # Allowing raw `git` here would let the model run `git push`, `git remote add`, etc.
     ALLOWLIST = {
         "cat",
         "echo",
         "find",
-        "git",
         "head",
         "ls",
         "pwd",
