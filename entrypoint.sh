@@ -2,17 +2,28 @@
 # Entrypoint for the Endemos container.
 # Starts llama-server in the background, waits for it to be ready,
 # then launches the Python orchestrator as the main process.
+#
+# Key env vars (all have sensible defaults):
+#   N_GPU_LAYERS  Number of model layers to offload to GPU.
+#                 99 = offload everything (GPU target).
+#                 0  = CPU-only (Dockerfile.cpu target).
+#   N_THREADS     CPU threads used for inference.
+#                 Defaults to nproc at container start time.
+#                 Ignored when N_GPU_LAYERS > 0 (GPU does the work).
 set -euo pipefail
 
 LLAMA_PORT="${LLAMA_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
 MODEL_PATH="${MODEL_PATH:-/models/google_functiongemma-270m-it-Q4_K_M.gguf}"
+N_GPU_LAYERS="${N_GPU_LAYERS:-99}"
+N_THREADS="${N_THREADS:-$(nproc)}"
 
-echo "Starting llama-server on port ${LLAMA_PORT}..."
+echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=${N_THREADS})..."
 /opt/llama.cpp/build/bin/llama-server \
     -m "${MODEL_PATH}" \
-    -ngl 99 \
-    -c "${CTX_SIZE}" \
+    -ngl "${N_GPU_LAYERS}" \
+    -t  "${N_THREADS}" \
+    -c  "${CTX_SIZE}" \
     -fa \
     --host 0.0.0.0 \
     --port "${LLAMA_PORT}" &

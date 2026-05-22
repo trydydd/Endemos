@@ -18,10 +18,16 @@ prompt → grammar-constrained generation → local tool execution → git commi
 
 ## Requirements
 
-- NVIDIA GPU with CUDA 12.8+ (tested on DGX Spark — ARM64, Blackwell GB10B, 128 GB unified memory)
-- Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
+Two targets are provided — pick the one that matches your hardware:
+
+| Target | File | Hardware |
+|--------|------|----------|
+| GPU (default) | `Dockerfile` / `docker-compose.yml` | NVIDIA GPU, CUDA 12.8+, [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) |
+| CPU | `Dockerfile.cpu` / `docker-compose.cpu.yml` | Any x86-64 machine — no GPU required |
 
 ## Quick start
+
+### GPU (NVIDIA DGX Spark / any CUDA 12.8+ host)
 
 ```bash
 git clone https://github.com/zelos-ai/endemos
@@ -30,6 +36,22 @@ docker compose run --rm endemos
 ```
 
 The first run builds the image: it compiles llama.cpp from source with CUDA enabled and downloads FunctionGemma 270M IT Q4\_K\_M (~250 MB). Allow 10–20 minutes on the first build; subsequent starts are fast.
+
+### CPU-only (x86-64, no GPU required)
+
+```bash
+git clone https://github.com/zelos-ai/endemos
+cd endemos
+docker compose -f docker-compose.cpu.yml run --rm endemos
+```
+
+The CPU image builds llama.cpp with OpenBLAS (no CUDA toolchain required) and uses the same Q4\_K\_M model (~250 MB). First build takes 5–10 minutes. Inference is slower than GPU but fully functional — FunctionGemma at 270M parameters runs comfortably on a laptop.
+
+To pin the thread count (defaults to all available cores):
+
+```bash
+N_THREADS=8 docker compose -f docker-compose.cpu.yml run --rm endemos
+```
 
 After the image is ready, llama-server loads the model (30–90 seconds). The `>` prompt appears once the server passes its health check.
 
