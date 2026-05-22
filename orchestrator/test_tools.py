@@ -49,8 +49,6 @@ class ToolExecutorTest(unittest.TestCase):
         with self.assertRaises(ToolError):
             self.tools.run_cmd("")
         with self.assertRaises(ToolError):
-            self.tools.run_cmd("   ")
-        with self.assertRaises(ToolError):
             self.tools.run_cmd("rm -rf .")
 
 

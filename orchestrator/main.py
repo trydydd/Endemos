@@ -49,7 +49,7 @@ def build_git_context(git_manager: GitManager) -> str:
     """Collect git status and diff stats for prompt context."""
     status = git_manager.status_short() or "(clean)"
     diff = git_manager.diff_stat() or "(no unstaged diff)"
-    return f"git status --short:\n{status}\n\n git diff --stat:\n{diff}"
+    return f"git status --short:\n{status}\n\ngit diff --stat:\n{diff}"
 
 
 def call_model(
