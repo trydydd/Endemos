@@ -6,7 +6,7 @@ set -euo pipefail
 
 LLAMA_PORT="${LLAMA_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
-MODEL_PATH="${MODEL_PATH:-/models/gemma-3-4b-it-Q4_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-/models/google_functiongemma-270m-it-Q4_K_M.gguf}"
 
 echo "Starting llama-server on port ${LLAMA_PORT}..."
 /opt/llama.cpp/build/bin/llama-server \

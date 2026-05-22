@@ -101,8 +101,10 @@ def run() -> None:
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-7b-q4_k_m")
     temperature = float(os.getenv("TEMPERATURE", "0.2"))
 
-    grammar = load_text(root / "grammar" / "tools.gbnf")
+    grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
+    grammar = load_text(root / "grammar" / grammar_file)
     template = load_text(root / "templates" / "chat_template.jinja")
+    system_role = os.getenv("SYSTEM_ROLE", "system")
 
     tools = ToolExecutor(workspace=workspace)
     git_manager = GitManager(repo_path=workspace)
@@ -145,7 +147,7 @@ def run() -> None:
             prune_conversation(conversation)
             git_context = build_git_context(git_manager)
             system_prompt = render_system_prompt(template, git_context)
-            messages = [{"role": "system", "content": system_prompt}, *conversation]
+            messages = [{"role": system_role, "content": system_prompt}, *conversation]
 
             model_json = call_model(endpoint=endpoint, model_name=model_name, grammar=grammar, messages=messages, temperature=temperature)
             usage = model_json.get("usage", {})
