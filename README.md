@@ -16,23 +16,190 @@ A GBNF grammar locks the model's output to valid tool calls at the token level. 
 prompt → grammar-constrained generation → local tool execution → git commit → minimal ack → continue
 ```
 
+## Requirements
+
+- NVIDIA GPU with CUDA 12.8+ (tested on DGX Spark — ARM64, Blackwell GB10B, 128 GB unified memory)
+- Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
+
 ## Quick start
 
 ```bash
 git clone https://github.com/zelos-ai/endemos
 cd endemos
-docker compose up
+docker compose run --rm endemos
 ```
 
-Talk to the model. Watch files appear in `./workspace`. Every change is a commit.
+The first run builds the image: it compiles llama.cpp from source with CUDA enabled and downloads Qwen 2.5 Coder 7B Q4\_K\_M (~4.5 GB). Allow 10–20 minutes on the first build; subsequent starts are fast.
 
-## Includes
+After the image is ready, llama-server loads the model (30–90 seconds). The `>` prompt appears once the server passes its health check.
 
-A benchmark harness that runs identical prompts through traditional (full-echo) and endemos (direct filesystem) modes and reports exact token counts from both. No estimates — run it and see.
+```
+Starting llama-server on port 8080...
+Waiting for llama-server to load model (PID 7)...
+  still loading... 3s elapsed
+  still loading... 6s elapsed
+llama-server ready after 42s.
+Endemos ready. Type /history, /rollback [N], or /exit.
 
-## Requirements
+>
+```
 
-An NVIDIA GPU and Docker. Tested on DGX Spark.
+Files the model creates appear in `./workspace` on your host. Every write is a commit.
+
+## Using the CLI
+
+Type anything at the `>` prompt to send it to the model. The model will call tools as needed and respond when it is done.
+
+```
+> scaffold a Flask app with a /health endpoint
+<response>Done. Created app.py and requirements.txt.</response>
+
+> add a Dockerfile for it
+<response>Done.</response>
+
+> /history
+a1b2c3d tool:write_file
+9e8f7a6 tool:write_file
+5d4c3b2 tool:write_file
+0a1b2c3 Initialize workspace
+```
+
+### Slash commands
+
+| Command | What it does |
+|---------|--------------|
+| `/history` | Show the last 20 commits in the workspace repo |
+| `/rollback` | Undo the last commit (`git reset --hard HEAD~1`) |
+| `/rollback N` | Undo the last N commits |
+| `/exit` | Quit |
+
+## Available tools
+
+The model is constrained to exactly these tools by the GBNF grammar — it cannot produce output outside this set.
+
+| Tool | Parameters | What it does |
+|------|-----------|--------------|
+| `write_file` | `path`, `content` | Write a file, creating parent directories as needed |
+| `read_file` | `path` | Read a UTF-8 file |
+| `patch_file` | `path`, `old_str`, `new_str` | Replace the first occurrence of `old_str` with `new_str` |
+| `delete_file` | `path` | Delete a file |
+| `list_dir` | `path`, `recursive?` | List directory contents (capped at 500 entries) |
+| `move_file` | `src`, `dst` | Move or rename a file |
+| `mkdir` | `path` | Create a directory and any missing parents |
+| `run_cmd` | `command`, `workdir?` | Run a command (30-second timeout) |
+
+All paths are relative to `/workspace` and are validated against path traversal. `run_cmd` accepts: `cat echo find head ls pwd python python3 pytest tail wc`.
+
+## Benchmark
+
+Runs 5 multi-turn scenarios through two modes against the same live model instance:
+
+- **Traditional** — after every write, the full file content is echoed back in the tool result (simulating Aider / Claude Code behaviour)
+- **Endemos** — after every write, returns a 5-token ack (`{"ok":true,"hash":"..."}`) and the model re-reads only when it needs the content
+
+```bash
+docker compose run --rm endemos python3 /app/benchmark/compare.py
+```
+
+Output shows per-scenario token counts and an overall summary:
+
+```
+── per-scenario token totals ───────────────────────────────────────────
+scenario                            mode          prompt    compl    total
+────────────────────────────────────────────────────────────────────────
+Single file creation                traditional     2341      187     2528
+Single file creation                endemos         1876      162     2038
+...
+
+── overall totals ──────────────────────────────────────────────────────
+mode          prompt    completion       total
+traditional     9823          743       10566
+endemos         7201          698        7899
+saved              —            —    2667 (25.2%)
+```
+
+Per-call records are written to `benchmark/benchmark_results.jsonl`.
+
+## Token log
+
+Every model call is logged to `token_usage.jsonl` in the project root (inside the container at `/app/token_usage.jsonl`). Each line is one JSON record:
+
+```json
+{"timestamp": "2025-01-01T00:00:00+00:00", "mode": "chat", "turn": 1, "prompt_tokens": 412, "completion_tokens": 38, "total_tokens": 450}
+```
+
+To inspect during a session:
+
+```bash
+tail -f workspace/../token_usage.jsonl   # from host, or:
+docker compose exec endemos tail -f /app/token_usage.jsonl
+```
+
+## Running without Docker
+
+Requires a running llama.cpp server built with CUDA support.
+
+```bash
+# Start the server
+llama-server -m /path/to/qwen2.5-coder-7b-instruct-q4_k_m.gguf \
+    -ngl 99 -c 8192 -fa --host 0.0.0.0 --port 8080
+
+# Install dependencies and run
+pip install -r requirements.txt
+export WORKSPACE_DIR=./workspace
+python3 orchestrator/main.py
+```
+
+## Running tests
+
+```bash
+cd orchestrator
+python3 -m unittest test_tools -v
+```
+
+23 tests covering tool operations, path traversal, allowlist enforcement, `list_dir` truncation, and conversation history pruning.
+
+## Configuration
+
+All settings are environment variables. The defaults work out of the box with Docker.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `WORKSPACE_DIR` | `/workspace` | Working directory (mounted from `./workspace` in Docker) |
+| `LLAMA_ENDPOINT` | `http://localhost:8080/v1/chat/completions` | llama.cpp server URL |
+| `MODEL_NAME` | `qwen2.5-coder-7b-instruct-q4_k_m` | Model identifier sent in API requests |
+| `CTX_SIZE` | `8192` | Context window size in tokens |
+| `LLAMA_PORT` | `8080` | Port llama-server listens on |
+
+To use a different model, override `MODEL_URL` at build time:
+
+```bash
+docker compose build --build-arg MODEL_URL=https://huggingface.co/.../your-model.gguf
+```
+
+## Project layout
+
+```
+endemos/
+├── Dockerfile                # ARM64 + CUDA 12.8, builds llama.cpp, downloads model
+├── docker-compose.yml        # GPU passthrough, workspace mount, interactive TTY
+├── entrypoint.sh             # starts llama-server, health-polls it, then execs Python
+├── requirements.txt
+├── grammar/
+│   └── tools.gbnf            # GBNF grammar — structurally constrains model output
+├── templates/
+│   └── chat_template.jinja   # system prompt: tool schemas + live git context
+├── orchestrator/
+│   ├── main.py               # CLI loop: input → model → parse → tool → commit → ack
+│   ├── tools.py              # filesystem tool implementations (pathlib + subprocess)
+│   ├── git_manager.py        # git init, commit, history, rollback via subprocess
+│   ├── token_logger.py       # JSONL token usage log, O(1) append per call
+│   └── test_tools.py         # 23 unit tests
+├── benchmark/
+│   ├── compare.py            # traditional vs endemos token comparison harness
+│   └── prompts.json          # 5 multi-turn scenarios with pre-populated fixtures
+└── workspace/                # model's working directory — every change is a commit
+```
 
 ---
 
