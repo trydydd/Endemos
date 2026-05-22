@@ -24,7 +24,7 @@ echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=
     -ngl "${N_GPU_LAYERS}" \
     -t  "${N_THREADS}" \
     -c  "${CTX_SIZE}" \
-    -fa \
+    --flash-attn auto \
     --host 0.0.0.0 \
     --port "${LLAMA_PORT}" &
 

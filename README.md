@@ -164,7 +164,7 @@ Requires a running llama.cpp server built with CUDA support.
 ```bash
 # Start the server
 llama-server -m /path/to/google_functiongemma-270m-it-Q4_K_M.gguf \
-    -ngl 99 -c 8192 -fa --host 0.0.0.0 --port 8080
+    -ngl 99 -c 8192 --flash-attn auto --host 0.0.0.0 --port 8080
 
 # Install dependencies and run
 pip install -r requirements.txt
