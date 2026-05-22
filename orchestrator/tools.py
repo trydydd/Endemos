@@ -41,7 +41,7 @@ class ToolExecutor:
         try:
             candidate.relative_to(self.workspace)
         except ValueError:
-            raise ToolError("Path escapes workspace")
+            raise ToolError("Path traversal detected: path escapes workspace boundary")
         return candidate
 
     def write_file(self, path: str, content: str) -> dict[str, Any]:
@@ -55,17 +55,17 @@ class ToolExecutor:
         """Read and return UTF-8 file content."""
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_file():
-            raise ToolError("File not found")
+            raise ToolError(f"File not found: {path}")
         return {"path": str(target.relative_to(self.workspace)), "content": target.read_text(encoding="utf-8")}
 
     def patch_file(self, path: str, old_str: str, new_str: str) -> dict[str, Any]:
         """Patch file content by replacing one required substring."""
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_file():
-            raise ToolError("File not found")
+            raise ToolError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8")
         if old_str not in content:
-            raise ToolError("old_str not found")
+            raise ToolError(f"Substring not found in {path}")
         updated = content.replace(old_str, new_str, 1)
         target.write_text(updated, encoding="utf-8")
         return {"path": str(target.relative_to(self.workspace)), "replaced": 1}
@@ -74,7 +74,7 @@ class ToolExecutor:
         """Delete a file from the workspace."""
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_file():
-            raise ToolError("File not found")
+            raise ToolError(f"File not found: {path}")
         target.unlink()
         return {"path": str(target.relative_to(self.workspace)), "deleted": True}
 
@@ -82,7 +82,7 @@ class ToolExecutor:
         """List directory entries with optional recursive traversal."""
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_dir():
-            raise ToolError("Directory not found")
+            raise ToolError(f"Directory not found: {path}")
 
         if recursive:
             entries = sorted(
@@ -102,7 +102,7 @@ class ToolExecutor:
         source = self._resolve_workspace_path(src)
         target = self._resolve_workspace_path(dst)
         if not source.exists() or not source.is_file():
-            raise ToolError("Source file not found")
+            raise ToolError(f"Source file not found: {src}")
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
         return {

@@ -23,7 +23,7 @@ class ToolExecutorTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_write_read_patch_delete_cycle(self) -> None:
-        """Writes, reads, patches, and deletes a file successfully."""
+        """Write, read, patch, and delete a file successfully."""
         self.tools.write_file("a.txt", "hello")
         content = self.tools.read_file("a.txt")
         self.assertEqual(content["content"], "hello")
@@ -37,15 +37,19 @@ class ToolExecutorTest(unittest.TestCase):
             self.tools.read_file("a.txt")
 
     def test_path_traversal_is_rejected(self) -> None:
-        """Rejects escaping workspace path."""
+        """Reject path traversal attempts escaping workspace."""
         with self.assertRaises(ToolError):
             self.tools.write_file("../escape.txt", "bad")
 
     def test_run_cmd_allowlist(self) -> None:
-        """Allows safe commands and blocks non-allowlisted commands."""
+        """Allow safe commands and block non-allowlisted commands."""
         ok = self.tools.run_cmd("pwd")
         self.assertEqual(ok["code"], 0)
 
+        with self.assertRaises(ToolError):
+            self.tools.run_cmd("")
+        with self.assertRaises(ToolError):
+            self.tools.run_cmd("   ")
         with self.assertRaises(ToolError):
             self.tools.run_cmd("rm -rf .")
 

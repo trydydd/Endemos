@@ -1,5 +1,7 @@
 FROM nvidia/cuda:12.6.1-devel-ubuntu22.04
 
+ARG MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+
 ENV DEBIAN_FRONTEND=noninteractive
 ENV MODEL_PATH=/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf
 ENV CTX_SIZE=8192
@@ -23,7 +25,7 @@ RUN git clone https://github.com/ggerganov/llama.cpp /opt/llama.cpp \
 RUN pip3 install --no-cache-dir requests
 
 RUN mkdir -p /models && \
-    wget -O ${MODEL_PATH} https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+    wget -O ${MODEL_PATH} ${MODEL_URL}
 
 WORKDIR /app
 COPY . /app
