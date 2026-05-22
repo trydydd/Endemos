@@ -134,7 +134,9 @@ def run() -> None:
                     ack = {"ok": True, "hash": commit_hash}
                 else:
                     ack = {"ok": True, "result": result}
-            except (ToolError, RuntimeError, KeyError, ValueError, subprocess.TimeoutExpired) as exc:
+            except subprocess.TimeoutExpired:
+                ack = {"ok": False, "error": "Command timed out after 30 seconds"}
+            except (ToolError, RuntimeError, KeyError, ValueError) as exc:
                 ack = {"ok": False, "error": str(exc)}
 
             conversation.append(

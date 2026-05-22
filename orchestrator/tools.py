@@ -65,7 +65,7 @@ class ToolExecutor:
             raise ToolError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8")
         if old_str not in content:
-            raise ToolError(f"Substring not found in {path}")
+            raise ToolError(f"Substring '{old_str}' not found in {path}")
         updated = content.replace(old_str, new_str, 1)
         target.write_text(updated, encoding="utf-8")
         return {"path": str(target.relative_to(self.workspace)), "replaced": 1}

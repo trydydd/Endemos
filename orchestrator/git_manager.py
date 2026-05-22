@@ -51,12 +51,12 @@ class GitManager:
     def commit_all(self, message: str) -> str:
         """Stage all changes and commit if needed, returning the active hash."""
         self._run(["git", "add", "-A"])
-        has_changes = subprocess.run(
+        no_changes = subprocess.run(
             ["git", "diff", "--cached", "--quiet"],
             cwd=self.repo_path,
             check=False,
         )
-        if has_changes.returncode == 0:
+        if no_changes.returncode == 0:
             return self.current_hash()
         self._run(["git", "commit", "-m", message])
         return self.current_hash()

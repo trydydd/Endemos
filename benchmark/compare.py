@@ -97,12 +97,12 @@ def run_mode(
 def print_summary(traditional: ModeTotals, endemos: ModeTotals) -> None:
     """Print benchmark comparison table."""
     diff = traditional.total_tokens - endemos.total_tokens
-    pct = (diff / traditional.total_tokens * 100) if traditional.total_tokens else 0
+    pct_text = f"{(diff / traditional.total_tokens * 100):.2f}%" if traditional.total_tokens else "N/A"
     print("\nToken usage summary")
     print(f"{'mode':<12}{'prompt':>12}{'completion':>14}{'total':>12}")
     print(f"{'traditional':<12}{traditional.prompt_tokens:>12}{traditional.completion_tokens:>14}{traditional.total_tokens:>12}")
     print(f"{'endemos':<12}{endemos.prompt_tokens:>12}{endemos.completion_tokens:>14}{endemos.total_tokens:>12}")
-    print(f"{'difference':<12}{'-':>12}{'-':>14}{f'{diff} ({pct:.2f}%)':>12}")
+    print(f"{'difference':<12}{'-':>12}{'-':>14}{f'{diff} ({pct_text})':>12}")
 
 
 def main() -> None:
