@@ -2,11 +2,14 @@
 # Requires CUDA 12.8+ for Blackwell (sm_100) support.
 FROM --platform=linux/arm64 nvidia/cuda:12.8.1-devel-ubuntu22.04
 
-ARG MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+# Override at build time to swap models:
+#   docker compose build --build-arg MODEL_URL=https://... --build-arg MODEL_FILENAME=my-model.gguf
+ARG MODEL_URL=https://huggingface.co/bartowski/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf
+ARG MODEL_FILENAME=gemma-3-4b-it-Q4_K_M.gguf
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV MODEL_PATH=/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf
-ENV MODEL_NAME=qwen2.5-coder-7b-instruct-q4_k_m
+ENV MODEL_PATH=/models/${MODEL_FILENAME}
+ENV MODEL_NAME=gemma-3-4b-it
 ENV CTX_SIZE=8192
 ENV LLAMA_PORT=8080
 
@@ -33,7 +36,7 @@ RUN git clone https://github.com/ggerganov/llama.cpp /opt/llama.cpp \
 RUN pip3 install --no-cache-dir requests
 
 RUN mkdir -p /models && \
-    wget --progress=dot:giga -O "${MODEL_PATH}" "${MODEL_URL}"
+    wget --progress=dot:giga -O "/models/${MODEL_FILENAME}" "${MODEL_URL}"
 
 WORKDIR /app
 COPY . /app

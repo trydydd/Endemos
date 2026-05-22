@@ -29,7 +29,7 @@ cd endemos
 docker compose run --rm endemos
 ```
 
-The first run builds the image: it compiles llama.cpp from source with CUDA enabled and downloads Qwen 2.5 Coder 7B Q4\_K\_M (~4.5 GB). Allow 10–20 minutes on the first build; subsequent starts are fast.
+The first run builds the image: it compiles llama.cpp from source with CUDA enabled and downloads Gemma 3 4B Instruct Q4\_K\_M (~2.5 GB). Allow 10–20 minutes on the first build; subsequent starts are fast.
 
 After the image is ready, llama-server loads the model (30–90 seconds). The `>` prompt appears once the server passes its health check.
 
@@ -141,7 +141,7 @@ Requires a running llama.cpp server built with CUDA support.
 
 ```bash
 # Start the server
-llama-server -m /path/to/qwen2.5-coder-7b-instruct-q4_k_m.gguf \
+llama-server -m /path/to/gemma-3-4b-it-Q4_K_M.gguf \
     -ngl 99 -c 8192 -fa --host 0.0.0.0 --port 8080
 
 # Install dependencies and run
@@ -157,7 +157,16 @@ cd orchestrator
 python3 -m unittest test_tools -v
 ```
 
-23 tests covering tool operations, path traversal, allowlist enforcement, `list_dir` truncation, and conversation history pruning.
+23 unit tests covering tool operations, path traversal, allowlist enforcement, `list_dir` truncation, and conversation history pruning.
+
+The grammar validator runs offline (no model required):
+
+```bash
+cd grammar
+python3 test_grammar.py
+```
+
+30 tests confirm that every valid tool call and response/think pattern is accepted, and that malformed output is rejected — verifying the GBNF grammar against the NFA semantics llama.cpp uses at inference time.
 
 ## Configuration
 
@@ -167,16 +176,22 @@ All settings are environment variables. The defaults work out of the box with Do
 |----------|---------|-------------|
 | `WORKSPACE_DIR` | `/workspace` | Working directory (mounted from `./workspace` in Docker) |
 | `LLAMA_ENDPOINT` | `http://localhost:8080/v1/chat/completions` | llama.cpp server URL |
-| `MODEL_NAME` | `qwen2.5-coder-7b-instruct-q4_k_m` | Model identifier sent in API requests |
+| `MODEL_NAME` | `gemma-3-4b-it` | Model identifier sent in API requests |
 | `TEMPERATURE` | `0.2` | Sampling temperature (grammar enforces structure; temperature controls content quality) |
 | `CTX_SIZE` | `8192` | Context window size in tokens |
 | `LLAMA_PORT` | `8080` | Port llama-server listens on |
 
-To use a different model, override `MODEL_URL` at build time:
+To use a different model, override `MODEL_URL` and `MODEL_FILENAME` at build time and update the env vars to match:
 
 ```bash
-docker compose build --build-arg MODEL_URL=https://huggingface.co/.../your-model.gguf
+docker compose build \
+  --build-arg MODEL_URL=https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf \
+  --build-arg MODEL_FILENAME=Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf
 ```
+
+Then set `MODEL_PATH` and `MODEL_NAME` in `docker-compose.yml` (or via `-e` flags) to match.
+
+Any instruction-tuned GGUF supported by llama.cpp works. The GBNF grammar constrains model output at the token level, so the choice of model affects response quality but not structural correctness.
 
 ## Project layout
 
@@ -187,7 +202,8 @@ endemos/
 ├── entrypoint.sh             # starts llama-server, health-polls it, then execs Python
 ├── requirements.txt
 ├── grammar/
-│   └── tools.gbnf            # GBNF grammar — structurally constrains model output
+│   ├── tools.gbnf            # GBNF grammar — structurally constrains model output
+│   └── test_grammar.py       # 30 offline tests; pure-Python NFA-based validator
 ├── templates/
 │   └── chat_template.jinja   # system prompt: tool schemas + live git context
 ├── orchestrator/
