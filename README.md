@@ -168,6 +168,7 @@ All settings are environment variables. The defaults work out of the box with Do
 | `WORKSPACE_DIR` | `/workspace` | Working directory (mounted from `./workspace` in Docker) |
 | `LLAMA_ENDPOINT` | `http://localhost:8080/v1/chat/completions` | llama.cpp server URL |
 | `MODEL_NAME` | `qwen2.5-coder-7b-instruct-q4_k_m` | Model identifier sent in API requests |
+| `TEMPERATURE` | `0.2` | Sampling temperature (grammar enforces structure; temperature controls content quality) |
 | `CTX_SIZE` | `8192` | Context window size in tokens |
 | `LLAMA_PORT` | `8080` | Port llama-server listens on |
 

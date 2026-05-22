@@ -79,12 +79,13 @@ def call_model(
     model_name: str,
     grammar: str,
     messages: list[dict[str, str]],
+    temperature: float = 0.2,
 ) -> dict[str, Any]:
     """Call llama.cpp OpenAI-compatible chat completions endpoint."""
     payload = {
         "model": model_name,
         "messages": messages,
-        "temperature": 0,
+        "temperature": temperature,
         "grammar": grammar,
     }
     response = requests.post(endpoint, json=payload, timeout=120)
@@ -98,6 +99,7 @@ def run() -> None:
     workspace = Path(os.getenv("WORKSPACE_DIR", "/workspace"))
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-7b-q4_k_m")
+    temperature = float(os.getenv("TEMPERATURE", "0.2"))
 
     grammar = load_text(root / "grammar" / "tools.gbnf")
     template = load_text(root / "templates" / "chat_template.jinja")
@@ -145,7 +147,7 @@ def run() -> None:
             system_prompt = render_system_prompt(template, git_context)
             messages = [{"role": "system", "content": system_prompt}, *conversation]
 
-            model_json = call_model(endpoint=endpoint, model_name=model_name, grammar=grammar, messages=messages)
+            model_json = call_model(endpoint=endpoint, model_name=model_name, grammar=grammar, messages=messages, temperature=temperature)
             usage = model_json.get("usage", {})
             token_logger.log(usage=usage, mode="chat", turn=turn)
 
