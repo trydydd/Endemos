@@ -719,13 +719,23 @@ def main() -> None:
             "  standard   Plain LLM call, no tools, no grammar — shows baseline\n"
             "  harness    pi coding agent, no grammar, standard OpenAI tools\n"
             "  no-grammar Endemos prompt without grammar (diagnostic)\n"
+            "\n"
+            "Single-scenario examples:\n"
+            "  python3 benchmark/scenario_tests.py file_create_simple\n"
+            "  python3 benchmark/scenario_tests.py --mode harness file_delete\n"
+            "  python3 benchmark/scenario_tests.py --list-scenarios\n"
         ),
     )
     parser.add_argument(
-        "filter",
+        "scenario",
         nargs="?",
         default=None,
-        help="Run only scenarios whose name contains this string.",
+        metavar="SCENARIO",
+        help=(
+            "Run only scenarios whose name contains this substring. "
+            "Use --list-scenarios to see all names. "
+            "Example: 'file_create_simple' or just 'create'."
+        ),
     )
     parser.add_argument(
         "--mode",
@@ -733,8 +743,19 @@ def main() -> None:
         default="endemos",
         help="Test mode (default: endemos).",
     )
+    parser.add_argument(
+        "--list-scenarios",
+        action="store_true",
+        help="Print all scenario names and exit.",
+    )
     args = parser.parse_args()
     mode: Mode = args.mode  # type: ignore[assignment]
+
+    # --list-scenarios: just print names and exit
+    if args.list_scenarios:
+        for s in SCENARIOS:
+            print(f"  {s.name:<30}  {s.description}")
+        sys.exit(0)
 
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
     model_name = os.getenv("MODEL_NAME", "Qwen_Qwen3.5-9B-Q4_K_M")
@@ -756,14 +777,15 @@ def main() -> None:
 
     template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
 
-    name_filter = args.filter.lower() if args.filter else None
+    name_filter = args.scenario.lower() if args.scenario else None
     selected = [
         s for s in SCENARIOS
         if name_filter is None or name_filter in s.name.lower()
     ]
 
     if not selected:
-        print(f"No scenarios match filter {name_filter!r}", file=sys.stderr)
+        print(f"No scenarios match {name_filter!r}. Run --list-scenarios to see all names.",
+              file=sys.stderr)
         sys.exit(1)
 
     print(f"Running {len(selected)} scenario(s) against {endpoint}")
