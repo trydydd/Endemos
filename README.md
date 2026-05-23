@@ -1,5 +1,8 @@
 # Endemos
 
+> *"He threw away his cup on seeing a child drinking from the hollow of his hand, and said: 'A child has beaten me in simplicity.'"*
+> — Diogenes of Sinope
+
 **Your AI coding tool sends your files over the internet, tokenizes them, sends edits back, tokenizes the confirmation, and charges you for all of it.**
 
 **What if the model just... wrote the file?**
