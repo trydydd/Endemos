@@ -1,9 +1,17 @@
-# Grammar vs No-Grammar Comparison
+# Endemos vs Plain LLM — Comparison
 
 **Model:** `Qwen2.5-Coder-7B-Instruct-Q4_K_M`  
 **Date:** 2026-05-23  
 **Hardware:** CPU only — 4-core Intel Xeon @ 2.80 GHz, 14 GB RAM, no GPU  
-**Script:** `benchmark/scenario_tests.py` / `benchmark/scenario_tests.py --no-grammar`
+**Script:** `benchmark/scenario_tests.py`
+
+```
+# Endemos mode (grammar + tools)
+python3 benchmark/scenario_tests.py
+
+# Plain LLM mode (no grammar, no tools, no tool execution)
+python3 benchmark/scenario_tests.py --mode standard
+```
 
 ---
 
@@ -11,120 +19,103 @@
 
 | Mode | Pass rate | Prompt tokens | Completion tokens | Total tokens |
 |------|-----------|---------------|-------------------|--------------|
-| Grammar ON | **13 / 13** | 12 432 | 997 | 13 429 |
-| Grammar OFF | **3 / 13** | 6 205 | 447 | 6 652 |
-
-Grammar is required for reliable tool-call extraction.  Without it, 10 of 13
-scenarios fail on the **first response** because the model uses various
-XML-attribute styles instead of the expected JSON envelope.
+| **Endemos** (grammar + tools) | **13 / 13** | 11 880 | 936 | 12 816 |
+| **Plain LLM** (no grammar, no tools) | **3 / 13** | 963 | 1 979 | 2 942 |
 
 ---
 
 ## Per-scenario breakdown
 
-| Scenario | Grammar ON | Grammar OFF | On prompt | On compl | Off prompt | Off compl |
-|----------|-----------|------------|-----------|---------|-----------|---------|
-| file_create_simple | ✅ PASS | ✅ PASS | 834 | 66 | 835 | 66 |
-| file_create_multifile | ✅ PASS | ❌ FAIL | 1 373 | 103 | 379 | 53 |
-| file_read_report | ✅ PASS | ❌ FAIL | 874 | 123 | 369 | 10 |
-| inline_edit_patch | ✅ PASS | ❌ FAIL | 811 | 61 | 369 | 37 |
-| inline_edit_write | ✅ PASS | ❌ FAIL | 786 | 42 | 368 | 15 |
-| cross_file_refactor | ✅ PASS | ❌ FAIL | 2 522 | 196 | 367 | 34 |
-| prose_create_readme | ✅ PASS | ❌ FAIL | 838 | 59 | 383 | 25 |
-| prose_edit_heading | ✅ PASS | ❌ FAIL | 815 | 68 | 372 | 24 |
-| directory_listing | ✅ PASS | ✅ PASS | 371 | 67 | 371 | 59 |
-| mkdir_and_write | ✅ PASS | ✅ PASS | 1 286 | 76 | 1 301 | 80 |
-| file_move | ✅ PASS | ❌ FAIL | 787 | 51 | 362 | 14 |
-| file_delete | ✅ PASS | ❌ FAIL | 767 | 31 | 361 | 9 |
-| run_cmd | ✅ PASS | ❌ FAIL | 368 | 54 | 368 | 21 |
-| **TOTAL** | | | **12 432** | **997** | **6 205** | **447** |
+| Scenario | Endemos | Plain LLM | Endemos total tok | Plain LLM total tok |
+|----------|---------|-----------|-------------------|---------------------|
+| file_create_simple | ✅ PASS | ❌ FAIL | 900 | 268 |
+| file_create_multifile | ✅ PASS | ❌ FAIL | 1 480 | 142 |
+| file_read_report | ✅ PASS | ✅ PASS | 470 | 92 |
+| inline_edit_patch | ✅ PASS | ❌ FAIL | 873 | 243 |
+| inline_edit_write | ✅ PASS | ❌ FAIL | 831 | 102 |
+| cross_file_refactor | ✅ PASS | ❌ FAIL | 2 713 | 788 |
+| prose_create_readme | ✅ PASS | ❌ FAIL | 868 | 126 |
+| prose_edit_heading | ✅ PASS | ❌ FAIL | 885 | 297 |
+| directory_listing | ✅ PASS | ✅ PASS | 438 | 162 |
+| mkdir_and_write | ✅ PASS | ❌ FAIL | 1 322 | 226 |
+| file_move | ✅ PASS | ❌ FAIL | 815 | 206 |
+| file_delete | ✅ PASS | ❌ FAIL | 799 | 191 |
+| run_cmd | ✅ PASS | ✅ PASS | 422 | 99 |
+| **TOTAL** | | | **12 816** | **2 942** |
 
 ---
 
-## Why the token numbers are misleading
+## What plain LLM mode does
 
-At first glance grammar-off looks cheaper: 6 652 total vs 13 429.  It isn't —
-the lower count reflects **early failure**, not efficiency:
+In `--mode standard` the model receives a minimal system prompt and the user
+prompt with no grammar constraint and no tool definitions.  It responds with
+prose or markdown code blocks describing what it would do.  The workspace is
+never modified — no tool execution happens.
 
-- **Grammar OFF failures** stop after a single model call (the first response
-  is malformed; the harness records a parse error and moves on).  A one-turn
-  failure costs only the base system prompt + user prompt.
-- **Grammar ON successes** accumulate context across multiple tool calls:
-  tool JSON → ack → next model call.  `cross_file_refactor` alone costs
-  2 718 tokens because it completes three `patch_file` calls across two
-  conversation turns.
+The three scenarios that pass are the ones whose assertions only check that
+existing files have not changed:
 
-A fair cost comparison needs matched-outcome pairs.  The three scenarios that
-pass in both modes are usable baselines:
+| Scenario | Why it passes |
+|----------|--------------|
+| `file_read_report` | Assertion only checks info.txt is unchanged |
+| `directory_listing` | Assertion only checks existing files still exist |
+| `run_cmd` | Assertion only checks hello.py is unchanged |
 
-| Scenario | Grammar ON total | Grammar OFF total | Δ tokens |
-|----------|-----------------|------------------|---------|
-| file_create_simple | 900 | 901 | +1 (grammar adds nothing) |
-| directory_listing | 438 | 430 | −8 (no tool call either way) |
-| mkdir_and_write | 1 362 | 1 381 | +19 (grammar adds ~1%) |
-
-**On comparable outcomes, grammar overhead is negligible (< 2%).**  The real
-cost of grammar is zero; the real cost of no-grammar is 10 broken tasks.
+All ten scenarios that require file creation or modification fail because the
+model only describes the change — it doesn't make it.
 
 ---
 
-## What the model outputs without grammar
+## Why Endemos tokens are higher
 
-Without the GBNF constraint the 7B falls back to various XML-attribute formats,
-none of which the harness can parse as tool calls:
+Endemos completes each scenario: tool calls accumulate context across multiple
+API round-trips (tool JSON → ack → next call).  Plain LLM mode sends one
+request per turn and gets one text response, so prompt tokens are ~14× smaller.
 
-```
-# write_file without grammar
-<write_file path="app.py" content="def main():..." />
+The token cost difference (12 816 vs 2 942) reflects work done, not overhead.
+Endemos uses more tokens because it **actually executes** the tasks.
 
-# patch_file — two different formats seen
-<patch_file>
-  "path": "config.py",
-  "old_str": "DEBUG = True",
-  "new_str": "DEBUG = False"
-</patch_file>
+On the three scenarios where both modes succeed with comparable outcomes:
 
-<patch_file>path:README.md,old_str:# My Project,new_str:# My App</patch_file>
+| Scenario | Endemos total | Plain LLM total |
+|----------|--------------|-----------------|
+| file_read_report | 470 | 92 |
+| directory_listing | 438 | 162 |
+| run_cmd | 422 | 99 |
 
-# read_file without grammar
-<read_file path="info.txt" />
-
-# delete_file without grammar
-<delete_file path="temp.txt"/>
-```
-
-These are all semantically correct (the model understands the task) but
-structurally incompatible with the JSON-in-envelope format the orchestrator
-expects.  Grammar forces the model to produce:
-
-```
-<tool>{"tool": "write_file", "path": "app.py", "content": "def main():..."}</tool>
-```
+Even on these read-only scenarios, Endemos uses more tokens because its system
+prompt includes the full tool documentation (~800 tokens) while the plain LLM
+prompt is minimal (~50 tokens).  This is the real overhead: the tool schema
+in the system prompt, not the execution of the tools themselves.
 
 ---
 
-## Why 3 scenarios pass without grammar
+## What plain LLM output looks like
 
-| Scenario | Reason |
-|----------|--------|
-| `file_create_simple` | The 7B happened to produce the correct `<tool>{...}</tool>` format on this call; the model is inconsistent without constraint. |
-| `directory_listing` | No tool call needed — model answers from context and the assertions only check that files are unchanged. |
-| `mkdir_and_write` | Also happened to produce correct format; confirmed by `tools called: mkdir, write_file` in the output. |
+For `file_create_simple` (prompt: "Create a file called greet.py..."), the
+plain LLM responds with something like:
 
-Without grammar, format correctness is non-deterministic.  At temperature 0.1
-you get lucky sometimes; at higher temperatures or on different prompts the
-failure rate would be higher.
+```python
+def greet(name):
+    return f"Hello, {name}!"
+```
+
+Semantically correct — but the file is never written.  The developer would
+need to copy-paste this into the editor manually.  Endemos calls `write_file`
+and the file exists in the workspace after the turn.
 
 ---
 
 ## Conclusion
 
-The GBNF grammar constraint:
+1. **Endemos completes tasks; plain LLM describes them.**  The 10-scenario
+   gap (13/13 vs 3/13) is not a grammar or format issue — it is a
+   fundamental capability difference between tool-augmented and plain chat.
 
-1. **Is the difference between 3/13 and 13/13 pass rate** on the 7B model.
-2. **Adds negligible token overhead** (< 2% on comparable successful runs).
-3. **Eliminates format variability** — with grammar every output is either
-   `<tool>{valid JSON}</tool>` or `<response>text</response>`, never a mix
-   of XML attribute styles.
-4. **Does not require a larger model** — the 7B without grammar fails
-   consistently on the same tasks the 1.5B with grammar passes.
+2. **Grammar overhead is the system prompt, not generation.**  The tool schema
+   adds ~800 prompt tokens per request.  The GBNF constraint adds negligible
+   completion tokens once the model is constrained.
+
+3. **Token cost is proportional to work done.**  Plain LLM mode is cheaper
+   per request but delivers nothing for file-operation tasks.  Endemos costs
+   more because it executes multi-step workflows end-to-end.

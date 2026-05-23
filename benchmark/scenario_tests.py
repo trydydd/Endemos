@@ -5,10 +5,29 @@ the model produces the expected workspace state and stays within the grammar.
 
 Each scenario:
   1. Sets up fixture files in an isolated temporary workspace.
-  2. Sends one or more user prompts to the model with the grammar applied.
+  2. Sends one or more user prompts to the model (in the selected mode).
   3. Lets the model call tools (write_file, patch_file, read_file, …) and
-     receives minimal acks back (Endemos mode — the default).
+     receives minimal acks back.
   4. After all turns complete, checks assertions against the workspace.
+
+Modes
+-----
+  endemos  (default)
+      GBNF grammar constraint + <tool>{JSON}</tool> envelope.
+      System prompt describes the Endemos tool format.
+      This is the production mode.
+
+  standard
+      No grammar, no tool definitions, no tool execution.
+      Plain LLM call: the model gets a minimal system prompt and responds
+      with prose/code.  Workspace is never modified.
+      This is the honest baseline: what you get from a plain API call
+      vs what Endemos delivers.
+
+  no-grammar
+      Grammar removed but Endemos system prompt kept.
+      Useful for isolating the grammar's effect independently of the
+      system prompt; not a production mode.
 
 Requirements
 ------------
@@ -17,17 +36,15 @@ Requirements
 
     LLAMA_ENDPOINT  default: http://localhost:8080/v1/chat/completions
     MODEL_NAME      default: qwen2.5-coder-1.5b-instruct-q4_k_m
-    GRAMMAR_FILE    default: tools.gbnf
+    GRAMMAR_FILE    default: tools.gbnf  (endemos/no-grammar modes only)
 
 Usage
 -----
-  python3 benchmark/scenario_tests.py                    # with grammar (default)
-  python3 benchmark/scenario_tests.py --no-grammar       # without grammar constraint
-  python3 benchmark/scenario_tests.py refactor           # name filter, with grammar
-  python3 benchmark/scenario_tests.py --no-grammar read  # filter + no grammar
-
-The --no-grammar flag omits the grammar field from every API call so you can
-compare token costs and pass rates between the two modes.
+  python3 benchmark/scenario_tests.py                      # endemos (default)
+  python3 benchmark/scenario_tests.py --mode standard      # plain API baseline
+  python3 benchmark/scenario_tests.py --mode no-grammar    # grammar-off diagnostic
+  python3 benchmark/scenario_tests.py refactor             # name filter
+  python3 benchmark/scenario_tests.py --mode standard read # filter + standard
 """
 
 from __future__ import annotations
@@ -40,7 +57,9 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+Mode = Literal["endemos", "standard", "no-grammar"]
 
 import requests
 
@@ -58,6 +77,11 @@ MUTATING_TOOLS = {"write_file", "patch_file", "delete_file", "move_file"}
 
 # Hard cap on tool calls per user turn to prevent run-away loops.
 MAX_TOOL_CALLS_PER_TURN = 15
+
+# System prompt for standard mode — plain coding assistant, no Endemos tool
+# format instructions, no custom tool definitions.  The model responds with
+# prose/code only; no tool execution happens.
+STANDARD_SYSTEM_PROMPT = "You are a helpful coding assistant.\n\n{{ git_context }}"
 
 
 # ── assertions ────────────────────────────────────────────────────────────────
@@ -173,6 +197,7 @@ def call_model(
     return resp.json()
 
 
+
 def parse_output(content: str) -> tuple[str, Any]:
     """Return ('tool', dict), ('response', text), or ('error', msg)."""
     tool_m = TOOL_RE.search(content)
@@ -215,8 +240,14 @@ def run_scenario_test(
     model_name: str,
     grammar: str | None,
     template: str,
+    mode: Mode = "endemos",
 ) -> TestResult:
-    """Run one scenario in an isolated workspace and return pass/fail."""
+    """Run one scenario in an isolated workspace and return pass/fail.
+
+    mode='endemos'   — GBNF grammar + <tool> envelope + Endemos system prompt
+    mode='standard'  — plain LLM call, no tools, no grammar, no tool execution
+    mode='no-grammar'— no grammar but keeps Endemos system prompt (diagnostic)
+    """
     result = TestResult(name=scenario.name, passed=False)
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -231,19 +262,22 @@ def run_scenario_test(
         if scenario.fixtures:
             git.commit_all("fixtures")
 
-        conversation: list[dict[str, str]] = []
+        conversation: list[dict[str, Any]] = []
 
         for user_prompt in scenario.turns:
             conversation.append({"role": "user", "content": user_prompt})
-            tool_calls_this_turn = 0
 
-            # Inner loop: keep calling model until it emits a <response>.
-            while True:
-                system_prompt = build_system_prompt(template, git)
-                messages = [{"role": "system", "content": system_prompt}, *conversation]
+            if mode == "standard":
+                # ── standard mode: plain LLM, no tools ───────────────────────
+                # No grammar, no tool definitions, no ToolExecutor calls.
+                # The model responds with prose/code only; the workspace is
+                # unchanged.  Assertions will fail for any scenario that
+                # requires file creation or modification.
+                sys_prompt = build_system_prompt(STANDARD_SYSTEM_PROMPT, git)
+                messages = [{"role": "system", "content": sys_prompt}, *conversation]
 
                 try:
-                    data = call_model(endpoint, model_name, grammar, messages)
+                    data = call_model(endpoint, model_name, None, messages)
                 except requests.RequestException as exc:
                     result.failure = f"model call failed: {exc}"
                     return result
@@ -253,46 +287,68 @@ def run_scenario_test(
                 result.completion_tokens += int(usage.get("completion_tokens", 0))
                 result.total_tokens += int(usage.get("total_tokens", 0))
 
-                raw = data["choices"][0]["message"]["content"]
-                kind, payload = parse_output(raw)
-                conversation.append({"role": "assistant", "content": raw})
+                response_text = data["choices"][0]["message"].get("content") or ""
+                conversation.append({"role": "assistant", "content": response_text})
+                # No tool execution — turn ends here regardless of content.
 
-                if kind == "error":
-                    result.grammar_errors += 1
-                    result.failure = f"grammar/parse error: {payload}"
-                    return result
+            else:
+                # ── endemos / no-grammar: <tool> envelope format ──────────────
+                tool_calls_this_turn = 0
+                while True:
+                    sys_prompt = build_system_prompt(template, git)
+                    messages = [{"role": "system", "content": sys_prompt}, *conversation]
 
-                if kind == "response":
-                    break  # turn complete; move to next user prompt
+                    try:
+                        data = call_model(endpoint, model_name, grammar, messages)
+                    except requests.RequestException as exc:
+                        result.failure = f"model call failed: {exc}"
+                        return result
 
-                # ── execute tool ──────────────────────────────────────────────
-                tool_calls_this_turn += 1
-                tool_name = payload.get("tool", "unknown")
-                result.tool_calls.append(tool_name)
+                    usage = data.get("usage", {})
+                    result.prompt_tokens += int(usage.get("prompt_tokens", 0))
+                    result.completion_tokens += int(usage.get("completion_tokens", 0))
+                    result.total_tokens += int(usage.get("total_tokens", 0))
 
-                try:
-                    tool_result = executor.execute(payload)
-                    if tool_name in MUTATING_TOOLS:
-                        commit_hash = git.commit_all(f"tool:{tool_name}")
-                        ack: dict[str, Any] = {"ok": True, "hash": commit_hash}
-                    else:
-                        ack = {"ok": True, "result": tool_result}
-                except (ToolError, RuntimeError, KeyError, ValueError) as exc:
-                    ack = {"ok": False, "error": str(exc)}
+                    raw = data["choices"][0]["message"]["content"]
+                    kind, payload = parse_output(raw)
+                    conversation.append({"role": "assistant", "content": raw})
 
-                conversation.append({
-                    "role": "user",
-                    "content": json.dumps({"tool_result": ack}, ensure_ascii=False),
-                })
+                    if kind == "error":
+                        result.grammar_errors += 1
+                        result.failure = f"grammar/parse error: {payload}"
+                        return result
 
-                if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN:
-                    result.failure = (
-                        f"hit {MAX_TOOL_CALLS_PER_TURN}-call limit "
-                        f"on turn: {user_prompt[:60]!r}"
-                    )
-                    return result
+                    if kind == "response":
+                        break  # turn complete; move to next user prompt
 
-        # ── check assertions ──────────────────────────────────────────────────
+                    # ── execute tool ──────────────────────────────────────────
+                    tool_calls_this_turn += 1
+                    tool_name = payload.get("tool", "unknown")
+                    result.tool_calls.append(tool_name)
+
+                    try:
+                        tool_result = executor.execute(payload)
+                        if tool_name in MUTATING_TOOLS:
+                            commit_hash = git.commit_all(f"tool:{tool_name}")
+                            ack: dict[str, Any] = {"ok": True, "hash": commit_hash}
+                        else:
+                            ack = {"ok": True, "result": tool_result}
+                    except (ToolError, RuntimeError, KeyError, ValueError) as exc:
+                        ack = {"ok": False, "error": str(exc)}
+
+                    conversation.append({
+                        "role": "user",
+                        "content": json.dumps({"tool_result": ack}, ensure_ascii=False),
+                    })
+
+                    if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN:
+                        result.failure = (
+                            f"hit {MAX_TOOL_CALLS_PER_TURN}-call limit "
+                            f"on turn: {user_prompt[:60]!r}"
+                        )
+                        return result
+
+        # ── check assertions (same for all modes) ─────────────────────────────
         for assertion in scenario.assertions:
             ok, detail = assertion.check(workspace)
             if not ok:
@@ -561,7 +617,14 @@ def print_results(results: list[TestResult]) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="End-to-end scenario tests for Endemos."
+        description="End-to-end scenario tests for Endemos.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Modes:\n"
+            "  endemos    GBNF grammar + <tool> envelope (production default)\n"
+            "  standard   Plain LLM call, no tools, no grammar — shows baseline\n"
+            "  no-grammar Endemos prompt without grammar (diagnostic)\n"
+        ),
     )
     parser.add_argument(
         "filter",
@@ -570,23 +633,24 @@ def main() -> None:
         help="Run only scenarios whose name contains this string.",
     )
     parser.add_argument(
-        "--no-grammar",
-        action="store_true",
-        help=(
-            "Omit the grammar constraint from API calls.  "
-            "Useful for measuring token-cost and pass-rate difference vs the "
-            "grammar-constrained baseline."
-        ),
+        "--mode",
+        choices=["endemos", "standard", "no-grammar"],
+        default="endemos",
+        help="Test mode (default: endemos).",
     )
     args = parser.parse_args()
+    mode: Mode = args.mode  # type: ignore[assignment]
 
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-1.5b-instruct-q4_k_m")
     grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
 
-    if args.no_grammar:
+    if mode == "standard":
         grammar: str | None = None
-        grammar_label = "none (--no-grammar)"
+        grammar_label = "none (plain LLM, no tools)"
+    elif mode == "no-grammar":
+        grammar = None
+        grammar_label = f"none (Endemos prompt, no grammar)"
     else:
         grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
         grammar_label = grammar_file
@@ -604,12 +668,12 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Running {len(selected)} scenario(s) against {endpoint}")
-    print(f"Model: {model_name}   Grammar: {grammar_label}\n")
+    print(f"Model: {model_name}   Mode: {mode}   Grammar: {grammar_label}\n")
 
     results: list[TestResult] = []
     for scenario in selected:
         print(f"  {scenario.name:<30}", end="", flush=True)
-        r = run_scenario_test(scenario, endpoint, model_name, grammar, template)
+        r = run_scenario_test(scenario, endpoint, model_name, grammar, template, mode=mode)
         print("PASS" if r.passed else f"FAIL  {r.failure}")
         results.append(r)
 
