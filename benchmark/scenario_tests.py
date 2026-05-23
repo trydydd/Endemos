@@ -192,17 +192,15 @@ def call_model(
 ) -> dict[str, Any]:
     """POST to llama.cpp's OpenAI-compatible endpoint.
 
-    If grammar is a non-empty string it is sent as the 'grammar' field which
-    constrains generation token-by-token.  Pass None (or '') to omit the field
-    entirely — this is the baseline 'no grammar' mode used for comparison.
+    Grammar is applied server-side via --grammar-file at startup.
+    The grammar parameter is retained for future use but not sent
+    in the request payload.
     """
     payload: dict[str, Any] = {
         "model": model_name,
         "messages": messages,
         "temperature": temperature,
     }
-    if grammar:
-        payload["grammar"] = grammar
     resp = requests.post(endpoint, json=payload, timeout=120)
     resp.raise_for_status()
     return resp.json()

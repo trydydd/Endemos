@@ -106,16 +106,28 @@ active model.
 
 ---
 
+## Qwen2.5 models fail scenario tests
+
+`Qwen2.5-Coder` and other Qwen2.5-generation models do not reliably support
+tool calling in the Endemos format.  Scenario tests fail with this model
+family — the model produces malformed or incomplete tool JSON even with the
+GBNF grammar applied.
+
+**Use Qwen3.5-9B** (or any Qwen3-generation model).  Qwen3.5-9B passes all
+13 scenario tests and is the current benchmark and Docker default.
+
+The Qwen2.5-Coder-1.5B model is retained in the sandbox model notes as a
+fast download for grammar iteration only (offline grammar tests, single-call
+token measurement).  Do not use it for end-to-end scenario or benchmark runs.
+
+---
+
 ## Model configuration
 
 | Target | Dockerfile | Model | Size |
 |--------|------------|-------|------|
-| GPU (DGX Spark, ARM64) | `Dockerfile` | `bartowski/google_functiongemma-270m-it-GGUF` Q4\_K\_M | 250 MB |
-| CPU (x86-64) | `Dockerfile.cpu` | same | 250 MB |
-
-> **TODO:** Switch both targets to `Qwen2.5-Coder-1.5B-Instruct-Q4_K_M`
-> (bartowski, ~1 GB).  FunctionGemma's special tokens bypass the GBNF grammar;
-> Qwen2.5-Coder works correctly end-to-end (confirmed live on x86 CPU).
+| GPU (DGX Spark, ARM64) | `Dockerfile` | `bartowski/Qwen_Qwen3.5-9B-GGUF` Q4\_K\_M | 6.17 GB |
+| CPU (x86-64) | `Dockerfile.cpu` | same | 6.17 GB |
 
 ---
 

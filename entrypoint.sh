@@ -14,7 +14,8 @@ set -euo pipefail
 
 LLAMA_PORT="${LLAMA_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
-MODEL_PATH="${MODEL_PATH:-/models/google_functiongemma-270m-it-Q4_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf}"
+GRAMMAR_FILE="${GRAMMAR_FILE:-/app/grammar/tools.gbnf}"
 N_GPU_LAYERS="${N_GPU_LAYERS:-99}"
 N_THREADS="${N_THREADS:-$(nproc)}"
 
@@ -24,6 +25,8 @@ echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=
     -ngl "${N_GPU_LAYERS}" \
     -t  "${N_THREADS}" \
     -c  "${CTX_SIZE}" \
+    --reasoning off \
+    --grammar-file "${GRAMMAR_FILE}" \
     --flash-attn auto \
     --host 0.0.0.0 \
     --port "${LLAMA_PORT}" &

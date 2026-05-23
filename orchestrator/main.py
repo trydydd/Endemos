@@ -77,16 +77,18 @@ def prune_conversation(conversation: list[dict[str, str]]) -> None:
 def call_model(
     endpoint: str,
     model_name: str,
-    grammar: str,
     messages: list[dict[str, str]],
     temperature: float = 0.2,
 ) -> dict[str, Any]:
-    """Call llama.cpp OpenAI-compatible chat completions endpoint."""
+    """Call llama.cpp OpenAI-compatible chat completions endpoint.
+
+    Grammar is applied server-side via --grammar-file at startup
+    and is not sent in the request payload.
+    """
     payload = {
         "model": model_name,
         "messages": messages,
         "temperature": temperature,
-        "grammar": grammar,
     }
     response = requests.post(endpoint, json=payload, timeout=120)
     response.raise_for_status()
@@ -101,8 +103,6 @@ def run() -> None:
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-7b-q4_k_m")
     temperature = float(os.getenv("TEMPERATURE", "0.2"))
 
-    grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
-    grammar = load_text(root / "grammar" / grammar_file)
     template = load_text(root / "templates" / "chat_template.jinja")
     system_role = os.getenv("SYSTEM_ROLE", "system")
 
@@ -149,7 +149,7 @@ def run() -> None:
             system_prompt = render_system_prompt(template, git_context)
             messages = [{"role": system_role, "content": system_prompt}, *conversation]
 
-            model_json = call_model(endpoint=endpoint, model_name=model_name, grammar=grammar, messages=messages, temperature=temperature)
+            model_json = call_model(endpoint=endpoint, model_name=model_name, messages=messages, temperature=temperature)
             usage = model_json.get("usage", {})
             token_logger.log(usage=usage, mode="chat", turn=turn)
 
