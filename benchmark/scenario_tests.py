@@ -24,6 +24,14 @@ Modes
       This is the honest baseline: what you get from a plain API call
       vs what Endemos delivers.
 
+  harness
+      No grammar.  Uses pi (the coding agent CLI) as the tool harness.
+      pi sends the same user prompts to llama-server, calls tools via the
+      standard OpenAI tools API, and actually modifies the workspace.
+      Tokens are collected from pi-token-stats (/tokens slash command).
+      Requires: pi ≥ 0.75, pi-token-stats extension installed, llama-server
+      running and configured in ~/.pi/agent/models.json.
+
   no-grammar
       Grammar removed but Endemos system prompt kept.
       Useful for isolating the grammar's effect independently of the
@@ -35,16 +43,18 @@ Requirements
   with LLAMA_ENDPOINT.  Same env vars as docker-compose apply:
 
     LLAMA_ENDPOINT  default: http://localhost:8080/v1/chat/completions
-    MODEL_NAME      default: qwen2.5-coder-1.5b-instruct-q4_k_m
+    MODEL_NAME      default: Qwen_Qwen3.5-9B-Q4_K_M
     GRAMMAR_FILE    default: tools.gbnf  (endemos/no-grammar modes only)
+    PI_MODEL        default: local/<MODEL_NAME> (harness mode only)
 
 Usage
 -----
   python3 benchmark/scenario_tests.py                      # endemos (default)
   python3 benchmark/scenario_tests.py --mode standard      # plain API baseline
+  python3 benchmark/scenario_tests.py --mode harness       # pi harness comparison
   python3 benchmark/scenario_tests.py --mode no-grammar    # grammar-off diagnostic
   python3 benchmark/scenario_tests.py refactor             # name filter
-  python3 benchmark/scenario_tests.py --mode standard read # filter + standard
+  python3 benchmark/scenario_tests.py --mode harness read  # filter + harness
 """
 
 from __future__ import annotations
@@ -53,13 +63,14 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-Mode = Literal["endemos", "standard", "no-grammar"]
+Mode = Literal["endemos", "standard", "harness", "no-grammar"]
 
 import requests
 
@@ -219,6 +230,68 @@ def build_system_prompt(template: str, git: GitManager) -> str:
     return template.replace("{{ git_context }}", git_ctx)
 
 
+# ── pi harness helpers ────────────────────────────────────────────────────────
+
+_PI_TOKENS_NUM_RE = re.compile(r"[\d,]+")
+
+
+def run_pi_turn(prompt: str, workspace: Path, pi_model: str, timeout: int = 300) -> None:
+    """Run one ``pi -p <prompt>`` turn in *workspace*.
+
+    pi maintains a per-directory session file, so successive calls in the same
+    workspace continue the same conversation — multi-turn scenarios work
+    naturally.
+    """
+    subprocess.run(
+        ["pi", "-p", prompt, "--model", pi_model],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,  # don't raise on non-zero exit; assertions catch failures
+    )
+
+
+def _parse_pi_tokens(output: str) -> tuple[int, int, int]:
+    """Parse pi-token-stats /tokens output → (prompt_tokens, completion_tokens, total).
+
+    The TOTAL line has the form (columns may vary in width):
+
+        TOTAL   <date>  <msgs>  1,620   66   1,527   3,213   $0.00
+
+    Columns after the session name: date, msgs, input, output, cache_rd, total, cost.
+    We report (input, output, input+output).  We deliberately exclude cache_rd from
+    the total so the number matches llama-server's ``total_tokens`` field.
+    """
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("TOTAL"):
+            nums = [int(n.replace(",", "")) for n in _PI_TOKENS_NUM_RE.findall(stripped[5:])]
+            if len(nums) >= 2:
+                inp, out = nums[0], nums[1]
+                return inp, out, inp + out
+    return 0, 0, 0
+
+
+def get_pi_tokens(workspace: Path, pi_model: str) -> tuple[int, int, int]:
+    """Run ``pi -p /tokens`` in *workspace* and return (prompt, completion, total).
+
+    pi writes the token table to stderr in non-interactive mode (console.log
+    in Node.js goes to stderr when piped).  We check both streams.
+    """
+    result = subprocess.run(
+        ["pi", "-p", "/tokens", "--model", pi_model],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    # pi-token-stats outputs to stderr in non-interactive (-p) mode
+    combined = result.stdout + result.stderr
+    return _parse_pi_tokens(combined)
+
+
 # ── test runner ───────────────────────────────────────────────────────────────
 
 
@@ -241,11 +314,13 @@ def run_scenario_test(
     grammar: str | None,
     template: str,
     mode: Mode = "endemos",
+    pi_model: str = "",
 ) -> TestResult:
     """Run one scenario in an isolated workspace and return pass/fail.
 
     mode='endemos'   — GBNF grammar + <tool> envelope + Endemos system prompt
     mode='standard'  — plain LLM call, no tools, no grammar, no tool execution
+    mode='harness'   — pi coding agent, no grammar, standard OpenAI tools API
     mode='no-grammar'— no grammar but keeps Endemos system prompt (diagnostic)
     """
     result = TestResult(name=scenario.name, passed=False)
@@ -262,44 +337,41 @@ def run_scenario_test(
         if scenario.fixtures:
             git.commit_all("fixtures")
 
-        conversation: list[dict[str, Any]] = []
-
-        for user_prompt in scenario.turns:
-            conversation.append({"role": "user", "content": user_prompt})
-
-            if mode == "standard":
-                # ── standard mode: plain LLM, no tools ───────────────────────
-                # No grammar, no tool definitions, no ToolExecutor calls.
-                # The model responds with prose/code only; the workspace is
-                # unchanged.  Assertions will fail for any scenario that
-                # requires file creation or modification.
-                sys_prompt = build_system_prompt(STANDARD_SYSTEM_PROMPT, git)
-                messages = [{"role": "system", "content": sys_prompt}, *conversation]
-
+        if mode == "harness":
+            # ── harness mode: pi coding agent, no grammar ─────────────────────
+            # pi maintains a per-directory session, so successive turns in the
+            # same workspace continue the same conversation automatically.
+            for user_prompt in scenario.turns:
                 try:
-                    data = call_model(endpoint, model_name, None, messages)
-                except requests.RequestException as exc:
-                    result.failure = f"model call failed: {exc}"
+                    run_pi_turn(user_prompt, workspace, pi_model)
+                except subprocess.TimeoutExpired:
+                    result.failure = f"pi turn timed out: {user_prompt[:60]!r}"
                     return result
 
-                usage = data.get("usage", {})
-                result.prompt_tokens += int(usage.get("prompt_tokens", 0))
-                result.completion_tokens += int(usage.get("completion_tokens", 0))
-                result.total_tokens += int(usage.get("total_tokens", 0))
+            # Collect token totals from pi-token-stats.
+            pt, ct, tt = get_pi_tokens(workspace, pi_model)
+            result.prompt_tokens = pt
+            result.completion_tokens = ct
+            result.total_tokens = tt
 
-                response_text = data["choices"][0]["message"].get("content") or ""
-                conversation.append({"role": "assistant", "content": response_text})
-                # No tool execution — turn ends here regardless of content.
+        else:
+            # ── endemos / standard / no-grammar: direct API modes ─────────────
+            conversation: list[dict[str, Any]] = []
 
-            else:
-                # ── endemos / no-grammar: <tool> envelope format ──────────────
-                tool_calls_this_turn = 0
-                while True:
-                    sys_prompt = build_system_prompt(template, git)
+            for user_prompt in scenario.turns:
+                conversation.append({"role": "user", "content": user_prompt})
+
+                if mode == "standard":
+                    # ── standard mode: plain LLM, no tools ───────────────────────
+                    # No grammar, no tool definitions, no ToolExecutor calls.
+                    # The model responds with prose/code only; the workspace is
+                    # unchanged.  Assertions will fail for any scenario that
+                    # requires file creation or modification.
+                    sys_prompt = build_system_prompt(STANDARD_SYSTEM_PROMPT, git)
                     messages = [{"role": "system", "content": sys_prompt}, *conversation]
 
                     try:
-                        data = call_model(endpoint, model_name, grammar, messages)
+                        data = call_model(endpoint, model_name, None, messages)
                     except requests.RequestException as exc:
                         result.failure = f"model call failed: {exc}"
                         return result
@@ -309,44 +381,66 @@ def run_scenario_test(
                     result.completion_tokens += int(usage.get("completion_tokens", 0))
                     result.total_tokens += int(usage.get("total_tokens", 0))
 
-                    raw = data["choices"][0]["message"]["content"]
-                    kind, payload = parse_output(raw)
-                    conversation.append({"role": "assistant", "content": raw})
+                    response_text = data["choices"][0]["message"].get("content") or ""
+                    conversation.append({"role": "assistant", "content": response_text})
+                    # No tool execution — turn ends here regardless of content.
 
-                    if kind == "error":
-                        result.grammar_errors += 1
-                        result.failure = f"grammar/parse error: {payload}"
-                        return result
+                else:
+                    # ── endemos / no-grammar: <tool> envelope format ──────────────
+                    tool_calls_this_turn = 0
+                    while True:
+                        sys_prompt = build_system_prompt(template, git)
+                        messages = [{"role": "system", "content": sys_prompt}, *conversation]
 
-                    if kind == "response":
-                        break  # turn complete; move to next user prompt
+                        try:
+                            data = call_model(endpoint, model_name, grammar, messages)
+                        except requests.RequestException as exc:
+                            result.failure = f"model call failed: {exc}"
+                            return result
 
-                    # ── execute tool ──────────────────────────────────────────
-                    tool_calls_this_turn += 1
-                    tool_name = payload.get("tool", "unknown")
-                    result.tool_calls.append(tool_name)
+                        usage = data.get("usage", {})
+                        result.prompt_tokens += int(usage.get("prompt_tokens", 0))
+                        result.completion_tokens += int(usage.get("completion_tokens", 0))
+                        result.total_tokens += int(usage.get("total_tokens", 0))
 
-                    try:
-                        tool_result = executor.execute(payload)
-                        if tool_name in MUTATING_TOOLS:
-                            commit_hash = git.commit_all(f"tool:{tool_name}")
-                            ack: dict[str, Any] = {"ok": True, "hash": commit_hash}
-                        else:
-                            ack = {"ok": True, "result": tool_result}
-                    except (ToolError, RuntimeError, KeyError, ValueError) as exc:
-                        ack = {"ok": False, "error": str(exc)}
+                        raw = data["choices"][0]["message"]["content"]
+                        kind, payload = parse_output(raw)
+                        conversation.append({"role": "assistant", "content": raw})
 
-                    conversation.append({
-                        "role": "user",
-                        "content": json.dumps({"tool_result": ack}, ensure_ascii=False),
-                    })
+                        if kind == "error":
+                            result.grammar_errors += 1
+                            result.failure = f"grammar/parse error: {payload}"
+                            return result
 
-                    if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN:
-                        result.failure = (
-                            f"hit {MAX_TOOL_CALLS_PER_TURN}-call limit "
-                            f"on turn: {user_prompt[:60]!r}"
-                        )
-                        return result
+                        if kind == "response":
+                            break  # turn complete; move to next user prompt
+
+                        # ── execute tool ──────────────────────────────────────────
+                        tool_calls_this_turn += 1
+                        tool_name = payload.get("tool", "unknown")
+                        result.tool_calls.append(tool_name)
+
+                        try:
+                            tool_result = executor.execute(payload)
+                            if tool_name in MUTATING_TOOLS:
+                                commit_hash = git.commit_all(f"tool:{tool_name}")
+                                ack: dict[str, Any] = {"ok": True, "hash": commit_hash}
+                            else:
+                                ack = {"ok": True, "result": tool_result}
+                        except (ToolError, RuntimeError, KeyError, ValueError) as exc:
+                            ack = {"ok": False, "error": str(exc)}
+
+                        conversation.append({
+                            "role": "user",
+                            "content": json.dumps({"tool_result": ack}, ensure_ascii=False),
+                        })
+
+                        if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN:
+                            result.failure = (
+                                f"hit {MAX_TOOL_CALLS_PER_TURN}-call limit "
+                                f"on turn: {user_prompt[:60]!r}"
+                            )
+                            return result
 
         # ── check assertions (same for all modes) ─────────────────────────────
         for assertion in scenario.assertions:
@@ -623,6 +717,7 @@ def main() -> None:
             "Modes:\n"
             "  endemos    GBNF grammar + <tool> envelope (production default)\n"
             "  standard   Plain LLM call, no tools, no grammar — shows baseline\n"
+            "  harness    pi coding agent, no grammar, standard OpenAI tools\n"
             "  no-grammar Endemos prompt without grammar (diagnostic)\n"
         ),
     )
@@ -634,7 +729,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--mode",
-        choices=["endemos", "standard", "no-grammar"],
+        choices=["endemos", "standard", "harness", "no-grammar"],
         default="endemos",
         help="Test mode (default: endemos).",
     )
@@ -642,15 +737,19 @@ def main() -> None:
     mode: Mode = args.mode  # type: ignore[assignment]
 
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
-    model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-1.5b-instruct-q4_k_m")
+    model_name = os.getenv("MODEL_NAME", "Qwen_Qwen3.5-9B-Q4_K_M")
     grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
+    pi_model = os.getenv("PI_MODEL", f"local/{model_name}")
 
     if mode == "standard":
         grammar: str | None = None
         grammar_label = "none (plain LLM, no tools)"
+    elif mode == "harness":
+        grammar = None
+        grammar_label = f"none (pi harness, OpenAI tools)  pi_model={pi_model}"
     elif mode == "no-grammar":
         grammar = None
-        grammar_label = f"none (Endemos prompt, no grammar)"
+        grammar_label = "none (Endemos prompt, no grammar)"
     else:
         grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
         grammar_label = grammar_file
@@ -673,7 +772,10 @@ def main() -> None:
     results: list[TestResult] = []
     for scenario in selected:
         print(f"  {scenario.name:<30}", end="", flush=True)
-        r = run_scenario_test(scenario, endpoint, model_name, grammar, template, mode=mode)
+        r = run_scenario_test(
+            scenario, endpoint, model_name, grammar, template,
+            mode=mode, pi_model=pi_model,
+        )
         print("PASS" if r.passed else f"FAIL  {r.failure}")
         results.append(r)
 
