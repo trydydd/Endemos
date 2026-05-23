@@ -226,3 +226,47 @@ passed 13/13   failed 0/13
 ### Known gap: `read_file` and `run_cmd` not directly verified
 
 `file_read_report` and `run_cmd` both passed with `tools called: (none)` — the model answered without issuing a tool call. For `read_file`, the model satisfied the question from the system-prompt git context. For `run_cmd`, the model reported output without running the script. The assertions only check workspace state (file unchanged), not that the tool was actually invoked. A future `ToolCalled` assertion type would close this gap.
+
+---
+
+## 7B run — Qwen2.5-Coder-7B-Instruct-Q4_K_M
+
+**Date:** 2026-05-23  
+**Model:** `Qwen2.5-Coder-7B-Instruct-Q4_K_M` (CPU, 4-core Xeon, ~3–5 tok/s)
+
+### Result: 13/13
+
+```
+scenario                    result  tools called
+────────────────────────────────────────────────────────────────────────────────────────────────────
+file_create_simple          PASS    write_file
+file_create_multifile       PASS    write_file, write_file
+file_read_report            PASS    (none)
+inline_edit_patch           PASS    patch_file
+inline_edit_write           PASS    write_file
+cross_file_refactor         PASS    patch_file, patch_file, patch_file
+prose_create_readme         PASS    write_file
+prose_edit_heading          PASS    patch_file
+directory_listing           PASS    (none)
+mkdir_and_write             PASS    mkdir, write_file
+file_move                   PASS    move_file
+file_delete                 PASS    delete_file
+run_cmd                     PASS    (none)
+
+passed 13/13   failed 0/13
+```
+
+### Comparison with 1.5B
+
+| Scenario | 1.5B | 7B | Notes |
+|---|---|---|---|
+| `file_create_multifile` | ❌ | ✅ | 7B created both files in one turn |
+| `cross_file_refactor` | ❌ | ✅ | 7B made **3** patch calls — fixed import AND call site in main.py without being asked |
+| `mkdir_and_write` | ❌ | ✅ | 7B correctly chained mkdir → write_file in one turn |
+| `file_read_report` | ✅ `(none)` | ✅ `(none)` | Neither model called read_file; both answered from context |
+| `run_cmd` | ✅ `(none)` | ✅ `(none)` | Neither model ran the script; both answered without the tool |
+| all others | ✅ | ✅ | — |
+
+### One issue found and fixed
+
+The 7B wrote `Flask` (capital F — the canonical PyPI package name). The 1.5B wrote `flask`. Both are valid; pip is case-insensitive. `FileExists` was extended with a `contains_icase` parameter for exactly this case, and the `file_create_multifile` assertion updated to use it.
