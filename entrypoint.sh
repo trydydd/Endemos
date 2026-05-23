@@ -4,29 +4,41 @@
 # then launches the Python orchestrator as the main process.
 #
 # Key env vars (all have sensible defaults):
-#   N_GPU_LAYERS  Number of model layers to offload to GPU.
-#                 99 = offload everything (GPU target).
-#                 0  = CPU-only (Dockerfile.cpu target).
-#   N_THREADS     CPU threads used for inference.
-#                 Defaults to nproc at container start time.
-#                 Ignored when N_GPU_LAYERS > 0 (GPU does the work).
+#   N_GPU_LAYERS    Number of model layers to offload to GPU.
+#                   99 = offload everything (GPU target).
+#                   0  = CPU-only (Dockerfile.cpu target).
+#   N_THREADS       CPU threads used for inference.
+#                   Defaults to nproc at container start time.
+#                   Ignored when N_GPU_LAYERS > 0 (GPU does the work).
+#   GRAMMAR_ENABLED Whether to apply the GBNF grammar at server startup.
+#                   true  (default) — constrained generation for Endemos mode.
+#                   false           — unconstrained, for pi harness tests.
 set -euo pipefail
 
 LLAMA_PORT="${LLAMA_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
 MODEL_PATH="${MODEL_PATH:-/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf}"
 GRAMMAR_FILE="${GRAMMAR_FILE:-/app/grammar/tools.gbnf}"
+GRAMMAR_ENABLED="${GRAMMAR_ENABLED:-true}"
 N_GPU_LAYERS="${N_GPU_LAYERS:-99}"
 N_THREADS="${N_THREADS:-$(nproc)}"
 
-echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=${N_THREADS})..."
+if [ "${GRAMMAR_ENABLED}" = "true" ]; then
+    GRAMMAR_ARG="--grammar-file ${GRAMMAR_FILE}"
+    echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=${N_THREADS}, grammar=on)..."
+else
+    GRAMMAR_ARG=""
+    echo "Starting llama-server on port ${LLAMA_PORT} (ngl=${N_GPU_LAYERS}, threads=${N_THREADS}, grammar=off)..."
+fi
+
+# shellcheck disable=SC2086
 /opt/llama.cpp/build/bin/llama-server \
     -m "${MODEL_PATH}" \
     -ngl "${N_GPU_LAYERS}" \
     -t  "${N_THREADS}" \
     -c  "${CTX_SIZE}" \
     --reasoning off \
-    --grammar-file "${GRAMMAR_FILE}" \
+    ${GRAMMAR_ARG} \
     --flash-attn auto \
     --host 0.0.0.0 \
     --port "${LLAMA_PORT}" &

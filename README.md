@@ -207,6 +207,8 @@ python3 test_grammar_functiongemma.py # 33 tests — functiongemma.gbnf
 
 13 end-to-end scenarios that run a live model through the full grammar → parse → execute loop and assert the workspace ends up correct. **Run a single scenario by default.**
 
+**Native (Claude Code sandbox / no Docker):**
+
 ```bash
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
 export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
@@ -215,6 +217,22 @@ python3 benchmark/scenario_tests.py --list-scenarios
 python3 benchmark/scenario_tests.py file_create_simple   # single scenario (default)
 python3 benchmark/scenario_tests.py --mode endemos       # full suite — only when needed
 ```
+
+**Docker:**
+
+Each mode runs in its own container with its own server instance. `GRAMMAR_ENABLED` controls whether `--grammar-file` is passed at server startup.
+
+```bash
+# Endemos mode — grammar on (default)
+docker compose run --rm endemos \
+    python3 /app/benchmark/scenario_tests.py --mode endemos
+
+# Pi harness mode — grammar off
+GRAMMAR_ENABLED=false docker compose run --rm endemos \
+    python3 /app/benchmark/scenario_tests.py --mode harness
+```
+
+> **Note:** result aggregation across the two Docker runs is not yet automated — each run prints its own table. A benchmark orchestrator that calls both and produces a unified comparison is planned. See [`docs/docker-benchmark-gap.md`](docs/docker-benchmark-gap.md).
 
 | Scenario | Tools exercised |
 |---|---|
@@ -249,6 +267,7 @@ Per-call records written to `benchmark/benchmark_results.jsonl`.
 | `WORKSPACE_DIR` | `/workspace` | Working directory |
 | `LLAMA_ENDPOINT` | `http://localhost:8080/v1/chat/completions` | llama.cpp server URL |
 | `MODEL_NAME` | `Qwen_Qwen3.5-9B-Q4_K_M` | Model identifier sent in API requests |
+| `GRAMMAR_ENABLED` | `true` | Apply grammar at server startup (`false` for pi harness runs) |
 | `GRAMMAR_FILE` | `tools.gbnf` | Grammar file under `grammar/` |
 | `TEMPLATE_FILE` | `chat_template.jinja` | System prompt template under `templates/` |
 | `TEMPERATURE` | `0.2` | Sampling temperature |
@@ -290,7 +309,8 @@ endemos/
 │   ├── prompts.json                  # multi-turn scenario fixtures
 │   └── benchmark_results.jsonl       # per-call token records
 └── docs/
-    └── system-prompt-and-token-findings.md  # token counting, grammar, prompt experiments
+    ├── system-prompt-and-token-findings.md  # token counting, grammar, prompt experiments
+    └── docker-benchmark-gap.md              # known gap: cross-mode result aggregation
 ```
 
 ---
