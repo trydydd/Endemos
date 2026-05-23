@@ -777,7 +777,8 @@ def main() -> None:
         grammar = None
         grammar_label = grammar_file
 
-    template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
+    template_file = os.getenv("TEMPLATE_FILE", "chat_template.jinja")
+    template = (_REPO_ROOT / "templates" / template_file).read_text(encoding="utf-8")
 
     name_filter = args.scenario.lower() if args.scenario else None
     selected = [
