@@ -249,17 +249,20 @@ python3 test_grammar_functiongemma.py # 33 tests
 
 ### Running the end-to-end scenario tests (server required)
 
+> **Default: always run a single scenario unless a full suite run is explicitly requested.**
+> Use a name fragment to pick one scenario; only run the full suite when specifically asked to.
+
 ```bash
 cd /home/user/Endemos
 export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
 export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
 
-# Validate a single scenario before full run
+# Default: run a single scenario by name fragment
 python3 benchmark/scenario_tests.py --list-scenarios    # show all available scenarios
 python3 benchmark/scenario_tests.py file_delete         # run one scenario by name fragment
 
-# Full suite
+# Full suite — only when explicitly requested
 python3 benchmark/scenario_tests.py --mode endemos      # grammar-constrained (13/13 expected)
 python3 benchmark/scenario_tests.py --mode harness      # pi subprocess, no grammar (11/13 expected)
 ```
