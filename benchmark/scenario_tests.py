@@ -69,13 +69,17 @@ class Assertion:
 class FileExists:
     """Assert that a file exists, optionally checking its content.
 
-    contains: substrings that must appear in the file.
-    excludes: substrings that must NOT appear (e.g. old names after a refactor).
+    contains:       substrings that must appear in the file (case-sensitive).
+    excludes:       substrings that must NOT appear (case-sensitive).
+    contains_icase: substrings that must appear, matched case-insensitively.
+                    Use for package names, headings, etc. where casing varies
+                    across models (e.g. 'flask' vs 'Flask').
     """
 
     path: str
     contains: list[str] = field(default_factory=list)
     excludes: list[str] = field(default_factory=list)
+    contains_icase: list[str] = field(default_factory=list)
 
     def check(self, workspace: Path) -> tuple[bool, str]:
         p = workspace / self.path
@@ -90,6 +94,10 @@ class FileExists:
         for s in self.excludes:
             if s in content:
                 return False, f"{self.path!r} still contains excluded substring {s!r}"
+        content_lower = content.lower()
+        for s in self.contains_icase:
+            if s.lower() not in content_lower:
+                return False, f"{self.path!r} missing expected substring {s!r} (case-insensitive)"
         return True, "ok"
 
 
@@ -309,7 +317,8 @@ SCENARIOS: list[ScenarioTest] = [
         ],
         assertions=[
             FileExists("app.py", contains=["def main"]),
-            FileExists("requirements.txt", contains=["flask"]),
+            # 'Flask' (PyPI canonical) and 'flask' are both valid — match either.
+            FileExists("requirements.txt", contains_icase=["flask"]),
         ],
     ),
 
