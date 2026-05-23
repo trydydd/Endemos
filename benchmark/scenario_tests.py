@@ -746,6 +746,15 @@ def main() -> None:
         action="store_true",
         help="Print all scenario names and exit.",
     )
+    parser.add_argument(
+        "--results-file",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Write a structured JSON result file to PATH in addition to stdout. "
+            "Used by run_benchmark.py to collect results for aggregation."
+        ),
+    )
     args = parser.parse_args()
     mode: Mode = args.mode  # type: ignore[assignment]
 
@@ -803,6 +812,43 @@ def main() -> None:
         results.append(r)
 
     failures = print_results(results)
+
+    if args.results_file:
+        import datetime
+        out = Path(args.results_file)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        scenarios_json = [
+            {
+                "name": r.name,
+                "passed": r.passed,
+                "failure": r.failure,
+                "tool_calls": r.tool_calls,
+                "grammar_errors": r.grammar_errors,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "total_tokens": r.total_tokens,
+            }
+            for r in results
+        ]
+        totals_json = {
+            "passed": sum(1 for r in results if r.passed),
+            "failed": sum(1 for r in results if not r.passed),
+            "prompt_tokens": sum(r.prompt_tokens for r in results),
+            "completion_tokens": sum(r.completion_tokens for r in results),
+            "total_tokens": sum(r.total_tokens for r in results),
+        }
+        payload = {
+            "schema_version": 1,
+            "suite": "scenarios",
+            "mode": mode,
+            "model": model_name,
+            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "scenarios": scenarios_json,
+            "totals": totals_json,
+        }
+        out.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"\nResults written to {out}")
+
     sys.exit(1 if failures > 0 else 0)
 
 

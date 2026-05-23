@@ -1,9 +1,18 @@
-# Docker benchmark aggregation — known gap
+# Docker benchmark aggregation — resolved
 
-## Current state
+## Status: resolved
+
+The benchmark orchestrator (`benchmark/run_benchmark.py`) closes this gap.
+It manages server lifecycle, dispatches test suites, and calls `benchmark/aggregate.py`
+at the end regardless of individual suite exit codes.  Both Docker and native execution
+paths are supported.
+
+---
+
+## Previous state
 
 Running the full benchmark suite (Endemos mode + pi harness mode) in Docker
-requires two separate `docker compose run` invocations because each mode needs
+required two separate `docker compose run` invocations because each mode needs
 a different server configuration:
 
 ```bash
@@ -16,43 +25,57 @@ GRAMMAR_ENABLED=false docker compose run --rm endemos \
     python3 /app/benchmark/scenario_tests.py --mode harness
 ```
 
-Each container starts its own `llama-server` instance, runs its tests, prints
-results to stdout, and exits. There is currently no automated step that
-combines the two result sets into a single comparison table.
+Each container started its own `llama-server` instance, ran its tests, printed
+results to stdout, and exited.  There was no automated step that combined the
+two result sets into a single comparison table.
 
-## The gap
+---
 
-`scenario_tests.py` produces a per-run results table on stdout. `compare.py`
-runs its own scenarios internally and writes per-call records to
-`benchmark_results.jsonl`. Neither tool is designed to read output produced
-by a prior separate run and combine it with a new run.
+## Solution
 
-To produce a combined comparison today you read the stdout of both runs
-manually.
+### Orchestrator (`benchmark/run_benchmark.py`)
 
-## Planned solution
+Manages the full lifecycle for both Docker and native paths:
 
-A benchmark orchestrator script that:
+```bash
+# Docker — endemos + harness, aggregated:
+python3 benchmark/run_benchmark.py docker
 
-1. Calls `docker compose run` for the Endemos mode, captures stdout and any
-   JSONL written to a mounted results volume.
-2. Calls `docker compose run` (with `GRAMMAR_ENABLED=false`) for the pi
-   harness mode, same capture.
-3. Reads both result sets and produces a unified comparison table — token
-   counts, pass/fail rates, and per-scenario diffs between modes.
+# Docker — endemos only:
+python3 benchmark/run_benchmark.py docker --skip-harness
 
-The results volume mount would look like:
-
-```yaml
-# docker-compose.yml (future)
-volumes:
-  - ./workspace:/workspace
-  - ./results:/app/results
+# Native (Claude Code sandbox / GitHub Actions):
+python3 benchmark/run_benchmark.py native \
+    --llama-server-bin /tmp/llama.cpp/build/bin/llama-server \
+    --model-path /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf
 ```
 
-Each mode would write a mode-tagged JSONL to `/app/results/` so the
-orchestrator can find both files after both containers have exited.
+### Structured result files
 
-The native path (running `scenario_tests.py` directly against a local
-`llama-server`) is unaffected and remains the workflow for Claude Code sandbox
-testing where Docker is not available.
+Each suite writes a JSON file to `benchmark/results/`:
+
+| File | Written by |
+|------|-----------|
+| `scenarios_endemos.json` | `scenario_tests.py --mode endemos --results-file ...` |
+| `scenarios_harness.json` | `scenario_tests.py --mode harness --results-file ...` |
+| `compare_summary.json`   | `compare.py --summary-file ...` |
+
+### Aggregation (`benchmark/aggregate.py`)
+
+Presence-based — reads whatever files exist and marks the rest as skipped.
+Produces `benchmark/results/report.json` and `benchmark/results/report.md`.
+
+```bash
+# Re-run after any partial results:
+python3 benchmark/aggregate.py --results-dir benchmark/results
+```
+
+### GitHub Actions
+
+`.github/workflows/benchmark.yml` runs the native path on `ubuntu-latest`
+using the Qwen3.5-4B Q4\_K\_M model (fits the 7 GB runner RAM limit).
+The step summary displays `report.md` and all result files are uploaded
+as a `benchmark-results` artifact (retained 90 days).
+
+The native path remains the recommended workflow for Claude Code sandbox
+testing where Docker is unavailable.

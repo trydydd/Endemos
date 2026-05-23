@@ -3,3 +3,7 @@ __pycache__/
 benchmark/benchmark_results.json
 token_usage.json
 workspace/token_usage.json
+
+# Generated benchmark result files (written by run_benchmark.py / aggregate.py)
+benchmark/results/*.json
+benchmark/results/*.md
