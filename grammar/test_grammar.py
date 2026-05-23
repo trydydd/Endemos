@@ -386,29 +386,37 @@ class GrammarTest(unittest.TestCase):
         # response_char* means zero or more — empty is allowed by the grammar
         self.ok("<response></response>")
 
-    # ── think block ───────────────────────────────────────────────────────────
+    # ── think blocks (removed from grammar) ──────────────────────────────────
+    # <think> blocks were removed: think_char matched any char including "<",
+    # making the NFA treat every token as valid inside the block and leaving
+    # the grammar unconstrained during live generation even though offline
+    # post-hoc validation correctly rejected malformed strings.
+    # The model reasons internally; exposed think tokens are not needed.
 
     def test_think_then_tool(self) -> None:
-        self.ok(
+        # <think> prefix is no longer part of the grammar — must be rejected.
+        self.bad(
             '<think>I should create the file first.</think>'
             '<tool>{"tool":"write_file","path":"a.py","content":"x=1"}</tool>'
         )
 
     def test_think_then_response(self) -> None:
-        self.ok(
+        # <think> prefix is no longer part of the grammar — must be rejected.
+        self.bad(
             "<think>The user wants a summary.</think>"
             "<response>Here is the summary.</response>"
         )
 
     def test_think_with_less_than(self) -> None:
-        # Core fix: < must be allowed in think blocks
-        self.ok(
+        # Was testing < inside think blocks; think blocks are now gone entirely.
+        self.bad(
             "<think>if a < b then we need to swap</think>"
             "<response>done</response>"
         )
 
     def test_think_with_generics(self) -> None:
-        self.ok(
+        # Was testing generics inside think blocks; think blocks are now gone.
+        self.bad(
             "<think>A List<str> parameter would work here.</think>"
             "<response>Using List[str] in Python.</response>"
         )
