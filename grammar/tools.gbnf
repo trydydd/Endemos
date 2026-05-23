@@ -1,32 +1,28 @@
-root ::= ws think_block? (tool_block | response_block) ws
+root ::= ws (tool-block | response-block) ws
 
-think_block ::= "<think>" think_text "</think>" ws
-think_text ::= think_char*
-think_char ::= [^<\u0000] | "\n" | "\r" | "\t"
+tool-block     ::= "<tool>" ws tool-json ws "</tool>"
+response-block ::= "<response>" response-text "</response>"
+response-text  ::= response-char*
+response-char  ::= [^\u0000]
 
-tool_block ::= "<tool>" ws tool_json ws "</tool>"
-response_block ::= "<response>" response_text "</response>"
-response_text ::= response_char*
-response_char ::= [^<\u0000] | "\n" | "\r" | "\t"
+tool-json ::= writefile | readfile | patchfile | deletefile | listdir | movefile | runcmd | runcmddir | mkdir
 
-tool_json ::= write_file_json | read_file_json | patch_file_json | delete_file_json | list_dir_json | list_dir_recursive_json | move_file_json | run_cmd_json | run_cmd_workdir_json
+writefile  ::= "{" ws "\"tool\"" ws ":" ws "\"write_file\""  ws "," ws "\"path\""    ws ":" ws str ws "," ws "\"content\"" ws ":" ws str ws "}"
+readfile   ::= "{" ws "\"tool\"" ws ":" ws "\"read_file\""   ws "," ws "\"path\""    ws ":" ws str ws "}"
+patchfile  ::= "{" ws "\"tool\"" ws ":" ws "\"patch_file\""  ws "," ws "\"path\""    ws ":" ws str ws "," ws "\"old_str\"" ws ":" ws str ws "," ws "\"new_str\"" ws ":" ws str ws "}"
+deletefile ::= "{" ws "\"tool\"" ws ":" ws "\"delete_file\"" ws "," ws "\"path\""    ws ":" ws str ws "}"
+listdir    ::= "{" ws "\"tool\"" ws ":" ws "\"list_dir\""    ws "," ws "\"path\""    ws ":" ws str ws ("," ws "\"recursive\"" ws ":" ws bool ws)? "}"
+movefile   ::= "{" ws "\"tool\"" ws ":" ws "\"move_file\""   ws "," ws "\"src\""     ws ":" ws str ws "," ws "\"dst\""     ws ":" ws str ws "}"
+runcmd     ::= "{" ws "\"tool\"" ws ":" ws "\"run_cmd\""     ws "," ws "\"command\"" ws ":" ws str ws "}"
+runcmddir  ::= "{" ws "\"tool\"" ws ":" ws "\"run_cmd\""     ws "," ws "\"command\"" ws ":" ws str ws "," ws "\"workdir\"" ws ":" ws str ws "}"
+mkdir      ::= "{" ws "\"tool\"" ws ":" ws "\"mkdir\""       ws "," ws "\"path\""    ws ":" ws str ws "}"
 
-write_file_json ::= "{" ws "\"tool\"" ws ":" ws "\"write_file\"" ws "," ws "\"path\"" ws ":" ws string ws "," ws "\"content\"" ws ":" ws string ws "}"
-read_file_json ::= "{" ws "\"tool\"" ws ":" ws "\"read_file\"" ws "," ws "\"path\"" ws ":" ws string ws "}"
-patch_file_json ::= "{" ws "\"tool\"" ws ":" ws "\"patch_file\"" ws "," ws "\"path\"" ws ":" ws string ws "," ws "\"old_str\"" ws ":" ws string ws "," ws "\"new_str\"" ws ":" ws string ws "}"
-delete_file_json ::= "{" ws "\"tool\"" ws ":" ws "\"delete_file\"" ws "," ws "\"path\"" ws ":" ws string ws "}"
-list_dir_json ::= "{" ws "\"tool\"" ws ":" ws "\"list_dir\"" ws "," ws "\"path\"" ws ":" ws string ws "}"
-list_dir_recursive_json ::= "{" ws "\"tool\"" ws ":" ws "\"list_dir\"" ws "," ws "\"path\"" ws ":" ws string ws "," ws "\"recursive\"" ws ":" ws boolean ws "}"
-move_file_json ::= "{" ws "\"tool\"" ws ":" ws "\"move_file\"" ws "," ws "\"src\"" ws ":" ws string ws "," ws "\"dst\"" ws ":" ws string ws "}"
-run_cmd_json ::= "{" ws "\"tool\"" ws ":" ws "\"run_cmd\"" ws "," ws "\"command\"" ws ":" ws string ws "}"
-run_cmd_workdir_json ::= "{" ws "\"tool\"" ws ":" ws "\"run_cmd\"" ws "," ws "\"command\"" ws ":" ws string ws "," ws "\"workdir\"" ws ":" ws string ws "}"
+bool ::= "true" | "false"
 
-boolean ::= "true" | "false"
-
-string ::= "\"" chars "\""
-chars ::= char*
-char ::= [^"\\\u0000-\u001f] | "\\" escape
-escape ::= ["\\/bfnrt] | "u" hex hex hex hex
-hex ::= [0-9a-fA-F]
+str   ::= "\"" chars "\""
+chars ::= ch*
+ch    ::= [^"\\\u0000-\u001f] | "\\" esc
+esc   ::= ["\\/bfnrt] | "u" h h h h
+h     ::= [0-9a-fA-F]
 
 ws ::= [ \t\n\r]*

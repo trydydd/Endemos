@@ -15,11 +15,12 @@ class ToolError(Exception):
 class ToolExecutor:
     """Executes filesystem and command tools within a confined workspace."""
 
+    # git is intentionally excluded: all git operations go through GitManager.
+    # Allowing raw `git` here would let the model run `git push`, `git remote add`, etc.
     ALLOWLIST = {
         "cat",
         "echo",
         "find",
-        "git",
         "head",
         "ls",
         "pwd",
@@ -29,6 +30,10 @@ class ToolExecutor:
         "tail",
         "wc",
     }
+
+    # list_dir output is capped at this many entries to prevent huge tool results
+    # from flooding the context window.  Override in tests via instance attribute.
+    MAX_LIST_ENTRIES: int = 500
 
     def __init__(self, workspace: Path) -> None:
         """Create a tool executor bound to a workspace directory."""
@@ -45,7 +50,7 @@ class ToolExecutor:
         return candidate
 
     def write_file(self, path: str, content: str) -> dict[str, Any]:
-        """Write content to a file in the workspace."""
+        """Write content to a file in the workspace, creating parent dirs as needed."""
         target = self._resolve_workspace_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -59,13 +64,13 @@ class ToolExecutor:
         return {"path": str(target.relative_to(self.workspace)), "content": target.read_text(encoding="utf-8")}
 
     def patch_file(self, path: str, old_str: str, new_str: str) -> dict[str, Any]:
-        """Patch file content by replacing one required substring."""
+        """Patch file content by replacing the first occurrence of old_str."""
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_file():
             raise ToolError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8")
         if old_str not in content:
-            raise ToolError(f"Substring '{old_str}' not found in {path}")
+            raise ToolError(f"Substring not found in {path}")
         updated = content.replace(old_str, new_str, 1)
         target.write_text(updated, encoding="utf-8")
         return {"path": str(target.relative_to(self.workspace)), "replaced": 1}
@@ -79,23 +84,31 @@ class ToolExecutor:
         return {"path": str(target.relative_to(self.workspace)), "deleted": True}
 
     def list_dir(self, path: str, recursive: bool = False) -> dict[str, Any]:
-        """List directory entries with optional recursive traversal."""
+        """List directory entries with optional recursive traversal.
+
+        Output is capped at MAX_LIST_ENTRIES entries.  If the directory
+        contains more, a ``truncated`` flag and a ``note`` are included in
+        the result so the model knows it saw only a partial listing.
+        """
         target = self._resolve_workspace_path(path)
         if not target.exists() or not target.is_dir():
             raise ToolError(f"Directory not found: {path}")
 
-        if recursive:
-            entries = sorted(
-                str(item.relative_to(self.workspace))
-                for item in target.rglob("*")
-            )
-        else:
-            entries = sorted(
-                str(item.relative_to(self.workspace))
-                for item in target.iterdir()
-            )
+        glob = target.rglob("*") if recursive else target.iterdir()
+        entries = sorted(str(item.relative_to(self.workspace)) for item in glob)
 
-        return {"path": str(target.relative_to(self.workspace)), "entries": entries}
+        truncated = len(entries) > self.MAX_LIST_ENTRIES
+        if truncated:
+            entries = entries[: self.MAX_LIST_ENTRIES]
+
+        result: dict[str, Any] = {
+            "path": str(target.relative_to(self.workspace)),
+            "entries": entries,
+        }
+        if truncated:
+            result["truncated"] = True
+            result["note"] = f"Listing capped at {self.MAX_LIST_ENTRIES} entries. Use a narrower path or recursive=false."
+        return result
 
     def move_file(self, src: str, dst: str) -> dict[str, Any]:
         """Move a file from source path to destination path."""
@@ -107,10 +120,18 @@ class ToolExecutor:
         dst_rel = str(target.relative_to(self.workspace))
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
-        return {
-            "src": src_rel,
-            "dst": dst_rel,
-        }
+        return {"src": src_rel, "dst": dst_rel}
+
+    def make_dir(self, path: str) -> dict[str, Any]:
+        """Create a directory (and missing parents) within the workspace.
+
+        Note: git does not track empty directories.  The directory is created
+        on the filesystem immediately; it will appear in git history only once
+        a file is written into it.
+        """
+        target = self._resolve_workspace_path(path)
+        target.mkdir(parents=True, exist_ok=True)
+        return {"path": str(target.relative_to(self.workspace)), "created": True}
 
     def run_cmd(self, command: str, workdir: str | None = None) -> dict[str, Any]:
         """Run an allowlisted command with a timeout."""
@@ -155,6 +176,8 @@ class ToolExecutor:
             return self.list_dir(path=payload["path"], recursive=bool(payload.get("recursive", False)))
         if tool == "move_file":
             return self.move_file(src=payload["src"], dst=payload["dst"])
+        if tool == "mkdir":
+            return self.make_dir(path=payload["path"])
         if tool == "run_cmd":
             return self.run_cmd(command=payload["command"], workdir=payload.get("workdir"))
         raise ToolError(f"Unknown tool '{tool}'")

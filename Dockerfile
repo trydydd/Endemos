@@ -1,9 +1,16 @@
-FROM nvidia/cuda:12.6.1-devel-ubuntu22.04
+# Target: NVIDIA DGX Spark — ARM64 (Grace CPU) + Blackwell GB10B GPU
+# Requires CUDA 12.8+ for Blackwell (sm_100) support.
+FROM --platform=linux/arm64 nvidia/cuda:12.8.1-devel-ubuntu22.04
 
-ARG MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+# Override at build time to swap models:
+#   docker compose build --build-arg MODEL_URL=https://... --build-arg MODEL_FILENAME=my-model.gguf
+ARG MODEL_URL=https://huggingface.co/bartowski/google_functiongemma-270m-it-GGUF/resolve/main/google_functiongemma-270m-it-Q4_K_M.gguf
+ARG MODEL_FILENAME=google_functiongemma-270m-it-Q4_K_M.gguf
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV MODEL_PATH=/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+ENV MODEL_PATH=/models/${MODEL_FILENAME}
+ENV MODEL_NAME=functiongemma-270m-it
+ENV SYSTEM_ROLE=developer
 ENV CTX_SIZE=8192
 ENV LLAMA_PORT=8080
 
@@ -18,19 +25,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     && rm -rf /var/lib/apt/lists/*
 
+# Build llama.cpp from source with CUDA enabled.
+# -DCMAKE_CUDA_ARCHITECTURES=100 targets Blackwell (sm_100).
+# -j$(nproc) uses all available cores on the build host.
 RUN git clone https://github.com/ggerganov/llama.cpp /opt/llama.cpp \
-    && cmake -S /opt/llama.cpp -B /opt/llama.cpp/build -DGGML_CUDA=ON \
-    && cmake --build /opt/llama.cpp/build --config Release -j
+    && cmake -S /opt/llama.cpp -B /opt/llama.cpp/build \
+        -DGGML_CUDA=ON \
+        -DCMAKE_CUDA_ARCHITECTURES=100 \
+    && cmake --build /opt/llama.cpp/build --config Release -j$(nproc)
 
 RUN pip3 install --no-cache-dir requests
 
 RUN mkdir -p /models && \
-    wget -O ${MODEL_PATH} ${MODEL_URL}
+    wget --progress=dot:giga -O "/models/${MODEL_FILENAME}" "${MODEL_URL}"
 
 WORKDIR /app
 COPY . /app
 RUN mkdir -p /workspace
 
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
 EXPOSE 8080
 
-CMD ["bash", "-lc", "/opt/llama.cpp/build/bin/llama-server -m ${MODEL_PATH} -ngl 99 -c ${CTX_SIZE} -fa --host 0.0.0.0 --port ${LLAMA_PORT} & python3 /app/orchestrator/main.py"]
+ENTRYPOINT ["/entrypoint.sh"]

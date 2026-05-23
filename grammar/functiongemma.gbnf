@@ -1,0 +1,40 @@
+# FunctionGemma native function-call grammar.
+#
+# FunctionGemma (google/functiongemma-270m-it) is a 270M model trained
+# exclusively for function calling.  Its native output format is:
+#
+#   <start_function_call>call:FUNC_NAME{KEY:<escape>VALUE<escape>[, KEY:<escape>VALUE<escape>]*}<end_function_call>
+#
+# This grammar validates that format for use with llama.cpp's --grammar flag.
+#
+# IMPORTANT LIMITATION
+# --------------------
+# <escape>-delimited values cannot contain the < character, because < would
+# ambiguate the closing "<escape>" delimiter.  This makes the native format
+# unsuitable for tool parameters that carry arbitrary file content (e.g.
+# write_file's "content" field).
+#
+# For Endemos tool execution (write_file, patch_file, etc.) use tools.gbnf
+# instead — it constrains model output to a JSON-in-<tool> envelope that
+# handles arbitrary Unicode content via JSON string escaping.
+#
+# GRAMMAR_FILE env var selects which grammar to load:
+#   GRAMMAR_FILE=tools.gbnf          (default — JSON envelope, any model)
+#   GRAMMAR_FILE=functiongemma.gbnf  (native format, FunctionGemma only)
+
+root ::= function-call
+
+function-call ::= "<start_function_call>" "call:" func-name "{" args "}" "<end_function_call>"
+
+# Function / parameter names: must start with a letter or underscore.
+func-name      ::= func-name-start func-name-rest*
+func-name-start ::= [a-zA-Z_]
+func-name-rest  ::= [a-zA-Z0-9_]
+
+# Argument list: zero or more comma-separated key:<escape>value<escape> pairs.
+args ::= (arg ("," " "? arg)*)?
+
+arg ::= func-name ":<escape>" escape-value "<escape>"
+
+# Values must not contain < — it ambiguates the <escape> closing delimiter.
+escape-value ::= [^<]*
