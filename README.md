@@ -59,7 +59,7 @@ The practical effect of the flag approach: the server must be started and stoppe
 
 → [`docs/system-prompt-and-token-findings.md § Grammar`](docs/system-prompt-and-token-findings.md#2-grammar-per-request-payload-vs---grammar-file-at-server-startup)
 
-### Tool descriptions in the system prompt are load-bearing
+### Tool descriptions in the system prompt are required
 
 The system prompt contains tool signatures plus one-line descriptions of what each tool does. We tested whether stripping the descriptions (keeping only signatures) or the entire tool schema (identity only) saved meaningful tokens without hurting correctness.
 
