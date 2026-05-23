@@ -163,47 +163,65 @@ agents can follow these steps directly without re-discovering them.
 
 | Path | What it is |
 |------|-----------|
-| `/tmp/llama.cpp/build/bin/llama-server` | Compiled llama-server (CPU + OpenBLAS, no CUDA) |
-| `/tmp/llama.cpp/build/bin/` | All other llama.cpp binaries and shared libs |
+| `/tmp/llama-b9294/llama-b9294/llama-server` | Compiled llama-server b9294 (`0f3cb3fc8`) — **use this one** |
+| `/tmp/llama-b9294/llama-b9294/` | All shared libs for b9294 build |
+| `/tmp/llama.cpp/build/bin/llama-server` | Older build — works but lacks `--reasoning` flag |
+| `/tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf` | 6.17 GB — current benchmark model |
 | `/tmp/models/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf` | 941 MB — fast, reliable with GBNF |
 | `/tmp/models/google_functiongemma-270m-it-Q4_K_M.gguf` | 242 MB — **do not use** (special tokens bypass GBNF) |
 
-### Downloading a larger model (e.g. Qwen2.5-Coder 7B)
+### Model notes
 
-HuggingFace is reachable from the sandbox.  The 7B Q4\_K\_M is 4.4 GB and
-fits comfortably in RAM and disk (28 GB free).
+**Qwen3.5-9B** (current benchmark model, May 2026):
+- Path: `/tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf`
+- Size: 6.17 GB Q4\_K\_M
+- RAM needed: ~7.5 GB (model + 8k ctx KV cache)
+- Inference speed: ~2–3 tok/s on 4-core Xeon CPU
+- Uses `<tool_call>` tags natively — llama.cpp's peg-native parser converts these to `tool_calls` objects correctly
+- IS the instruct/chat model despite lacking `-Instruct` in the name (released Feb 2026)
+- Requires `--reasoning off` to disable the internal thinking/scratchpad mode (b9294+ only)
+
+**Qwen2.5-Coder-1.5B** (fast baseline):
+- Path: `/tmp/models/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf`
+- Inference speed: ~15–20 tok/s on 4 CPU cores
+- Good for rapid GBNF grammar iteration
+
+### Downloading a new model
+
+HuggingFace is reachable from the sandbox.  Example for Qwen3.5-9B Q4\_K\_M (6.17 GB):
 
 ```bash
-curl -L -o /tmp/models/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf \
-  "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
+curl -L -o /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf \
+  "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf"
 ```
 
-Expect ~10–20 minutes.  Inference will be ~3–5 tok/s on 4 CPU cores
-(vs ~15–20 tok/s for the 1.5B).
+Expect ~15–25 minutes.
 
-### Starting llama-server
+### Starting llama-server (current setup — b9294 + Qwen3.5-9B)
 
 ```bash
-export LD_LIBRARY_PATH=/tmp/llama.cpp/build/bin:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 
-/tmp/llama.cpp/build/bin/llama-server \
-    -m /tmp/models/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf \
+/tmp/llama-b9294/llama-b9294/llama-server \
+    -m /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf \
     -ngl 0 \
-    -t $(nproc) \
+    -t 4 \
     -c 8192 \
     --host 0.0.0.0 \
     --port 8080 \
+    --reasoning off \
     > /tmp/llama-server.log 2>&1 &
 ```
 
 Key flags:
 - `-ngl 0` — no GPU layers (CPU-only sandbox)
-- `-t $(nproc)` — use all available CPU threads
+- `-t 4` — use all 4 CPU threads
+- `--reasoning off` — disable Qwen3.5's thinking/scratchpad mode; **required** or the model emits long `<think>` blocks before every response, inflating token counts and sometimes confusing the grammar
 - `--flash-attn auto` can be added but is a no-op without GPU; omit to keep logs clean
 
-### Waiting for the server to be ready
+Model load time: ~60–90 seconds for the 9B.
 
-Model load takes ~40 seconds for 1.5B.  Poll the health endpoint:
+### Waiting for the server to be ready
 
 ```bash
 until curl -sf http://localhost:8080/health | grep -q '"status":"ok"'; do
@@ -233,22 +251,33 @@ python3 test_grammar_functiongemma.py # 33 tests
 
 ```bash
 cd /home/user/Endemos
-export LD_LIBRARY_PATH=/tmp/llama.cpp/build/bin:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
-export MODEL_NAME=Qwen2.5-Coder-1.5B-Instruct-Q4_K_M
-export GRAMMAR_FILE=tools.gbnf
+export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
 
-python3 benchmark/scenario_tests.py           # all 13 scenarios
-python3 benchmark/scenario_tests.py refactor  # filter by name fragment
+# Validate a single scenario before full run
+python3 benchmark/scenario_tests.py --list-scenarios    # show all available scenarios
+python3 benchmark/scenario_tests.py file_delete         # run one scenario by name fragment
+
+# Full suite
+python3 benchmark/scenario_tests.py --mode endemos      # grammar-constrained (13/13 expected)
+python3 benchmark/scenario_tests.py --mode harness      # pi subprocess, no grammar (11/13 expected)
+```
+
+For harness mode, set `PI_MODEL` if it differs from the default:
+
+```bash
+export PI_MODEL=local/Qwen_Qwen3.5-9B-Q4_K_M
+python3 benchmark/scenario_tests.py --mode harness
 ```
 
 ### Running the token benchmark (server required)
 
 ```bash
 cd /home/user/Endemos
-export LD_LIBRARY_PATH=/tmp/llama.cpp/build/bin:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
-export MODEL_NAME=Qwen2.5-Coder-1.5B-Instruct-Q4_K_M
+export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
 
 python3 benchmark/compare.py
 ```
@@ -259,6 +288,55 @@ python3 benchmark/compare.py
 tail -f /tmp/llama-server.log
 ```
 
+### Pi harness setup
+
+Pi (v0.75.4) is installed at `/opt/node22/bin/pi`.
+
+**Model configuration** — `~/.pi/agent/models.json`:
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://localhost:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false },
+      "models": [{ "id": "Qwen_Qwen3.5-9B-Q4_K_M" }]
+    }
+  }
+}
+```
+
+Update the `"id"` field whenever you switch models.
+
+**Pi-token-stats extension** — provides the `/tokens` slash command:
+```bash
+# Install once
+pi install git:github.com/dheerapat/pi-token-stats
+```
+
+**Running pi non-interactively:**
+```bash
+pi -p "your prompt here" --model local/Qwen_Qwen3.5-9B-Q4_K_M
+```
+
+Note: use `--model` (not `-m`); `-m` is an unknown flag and will error.
+
+**Token output format** — `/tokens` produces a table on **stderr** (not stdout)
+in non-interactive mode.  The parser in `run_pi_tokens()` reads `stdout + stderr`:
+
+```
+TOTAL    1578    37    1615
+```
+
+Columns: `input` (excluding KV-cached tokens), `output`, `total`.
+The `input` column **excludes cache-read tokens** — so harness token counts are
+understated by ~1.5× relative to Endemos's full `prompt_tokens` for the same prompts.
+
+**Session management** — pi maintains session files per working directory.
+The harness mode in `scenario_tests.py` does NOT clear sessions between scenarios;
+each scenario runs in its own temp directory, so isolation is automatic.
+
 ### Gotchas confirmed in the sandbox
 
 **1. `LD_LIBRARY_PATH` must be set.**  The llama-server binary links against
@@ -266,7 +344,7 @@ shared libraries in the same build directory.  Without this, it fails at
 startup with `error while loading shared libraries: libggml.so`.
 
 ```bash
-export LD_LIBRARY_PATH=/tmp/llama.cpp/build/bin:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 ```
 
 **2. Global git config has commit signing enabled.**  The sandbox git config
@@ -294,6 +372,23 @@ downloading a new model.  Rough RAM requirements:
 | 270M  | 242 MB     | ~400 MB |
 | 1.5B  | 941 MB     | ~1.3 GB |
 | 7B    | 4.4 GB     | ~5.5 GB |
+| 9B    | 6.17 GB    | ~7.5 GB |
 | 14B   | 8.5 GB     | ~10 GB  |
 
 With 14 GB available, anything up to 14B fits.  32B (~18 GB) would OOM.
+
+**5. Server stability with 9B on CPU.**  The llama-server can crash after sustained
+full-suite runs (13 scenarios × multi-turn) due to memory pressure.  Restart before
+re-running:
+
+```bash
+ps aux | grep llama-server | grep -v grep | awk '{print $2}' | xargs kill -9 2>/dev/null; sleep 2
+```
+
+Then re-launch with the command above and wait for `{"status":"ok"}`.
+
+**6. Qwen3.5-9B requires `--reasoning off`.**  Without this flag, the 9B model
+emits a `<think>...</think>` reasoning block before every response.  In harness
+mode pi handles this transparently, but in Endemos mode the GBNF grammar rejects
+`<think>` at the root and generation fails.  Always pass `--reasoning off` to the
+server when using Qwen3.5.
