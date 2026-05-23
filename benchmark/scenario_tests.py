@@ -21,13 +21,18 @@ Requirements
 
 Usage
 -----
-  python3 benchmark/scenario_tests.py           # run all 13 scenarios
-  python3 benchmark/scenario_tests.py refactor  # run scenarios whose name
-                                                 # contains 'refactor'
+  python3 benchmark/scenario_tests.py                    # with grammar (default)
+  python3 benchmark/scenario_tests.py --no-grammar       # without grammar constraint
+  python3 benchmark/scenario_tests.py refactor           # name filter, with grammar
+  python3 benchmark/scenario_tests.py --no-grammar read  # filter + no grammar
+
+The --no-grammar flag omits the grammar field from every API call so you can
+compare token costs and pass rates between the two modes.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -146,21 +151,24 @@ class ScenarioTest:
 def call_model(
     endpoint: str,
     model_name: str,
-    grammar: str,
+    grammar: str | None,
     messages: list[dict[str, str]],
     temperature: float = 0.1,
 ) -> dict[str, Any]:
-    """POST to llama.cpp's OpenAI-compatible endpoint with grammar constraint."""
-    resp = requests.post(
-        endpoint,
-        json={
-            "model": model_name,
-            "messages": messages,
-            "temperature": temperature,
-            "grammar": grammar,
-        },
-        timeout=120,
-    )
+    """POST to llama.cpp's OpenAI-compatible endpoint.
+
+    If grammar is a non-empty string it is sent as the 'grammar' field which
+    constrains generation token-by-token.  Pass None (or '') to omit the field
+    entirely — this is the baseline 'no grammar' mode used for comparison.
+    """
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if grammar:
+        payload["grammar"] = grammar
+    resp = requests.post(endpoint, json=payload, timeout=120)
     resp.raise_for_status()
     return resp.json()
 
@@ -196,13 +204,16 @@ class TestResult:
     failure: str = ""
     tool_calls: list[str] = field(default_factory=list)
     grammar_errors: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
 
 
 def run_scenario_test(
     scenario: ScenarioTest,
     endpoint: str,
     model_name: str,
-    grammar: str,
+    grammar: str | None,
     template: str,
 ) -> TestResult:
     """Run one scenario in an isolated workspace and return pass/fail."""
@@ -236,6 +247,11 @@ def run_scenario_test(
                 except requests.RequestException as exc:
                     result.failure = f"model call failed: {exc}"
                     return result
+
+                usage = data.get("usage", {})
+                result.prompt_tokens += int(usage.get("prompt_tokens", 0))
+                result.completion_tokens += int(usage.get("completion_tokens", 0))
+                result.total_tokens += int(usage.get("total_tokens", 0))
 
                 raw = data["choices"][0]["message"]["content"]
                 kind, payload = parse_output(raw)
@@ -511,25 +527,29 @@ SCENARIOS: list[ScenarioTest] = [
 
 
 def print_results(results: list[TestResult]) -> int:
-    """Print a summary table; return the count of failures."""
+    """Print a summary table with token counts; return the count of failures."""
     n_pass = sum(1 for r in results if r.passed)
     n_fail = len(results) - n_pass
 
-    print(
-        "\n── scenario test results ──────────────────────────────────────────"
-    )
-    print(
-        f"{'scenario':<28}{'result':<8}"
-        f"{'tools called':<38}detail"
-    )
-    print("─" * 100)
+    print("\n── scenario test results ──────────────────────────────────────────────────────────────")
+    print(f"{'scenario':<28}{'result':<8}{'tools called':<34}{'prompt':>8}{'compl':>7}{'total':>7}  detail")
+    print("─" * 110)
     for r in results:
         status = "PASS" if r.passed else "FAIL"
         tools_str = ", ".join(r.tool_calls) if r.tool_calls else "(none)"
-        if len(tools_str) > 36:
-            tools_str = tools_str[:33] + "..."
+        if len(tools_str) > 32:
+            tools_str = tools_str[:29] + "..."
         detail = r.failure if not r.passed else ""
-        print(f"{r.name:<28}{status:<8}{tools_str:<38}{detail}")
+        print(
+            f"{r.name:<28}{status:<8}{tools_str:<34}"
+            f"{r.prompt_tokens:>8}{r.completion_tokens:>7}{r.total_tokens:>7}  {detail}"
+        )
+
+    total_prompt = sum(r.prompt_tokens for r in results)
+    total_compl  = sum(r.completion_tokens for r in results)
+    total_all    = sum(r.total_tokens for r in results)
+    print("─" * 110)
+    print(f"{'TOTAL':<28}{'':<8}{'':<34}{total_prompt:>8}{total_compl:>7}{total_all:>7}")
 
     print()
     print(f"passed {n_pass}/{len(results)}   failed {n_fail}/{len(results)}")
@@ -540,15 +560,40 @@ def print_results(results: list[TestResult]) -> int:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="End-to-end scenario tests for Endemos."
+    )
+    parser.add_argument(
+        "filter",
+        nargs="?",
+        default=None,
+        help="Run only scenarios whose name contains this string.",
+    )
+    parser.add_argument(
+        "--no-grammar",
+        action="store_true",
+        help=(
+            "Omit the grammar constraint from API calls.  "
+            "Useful for measuring token-cost and pass-rate difference vs the "
+            "grammar-constrained baseline."
+        ),
+    )
+    args = parser.parse_args()
+
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-1.5b-instruct-q4_k_m")
     grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
 
-    grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
+    if args.no_grammar:
+        grammar: str | None = None
+        grammar_label = "none (--no-grammar)"
+    else:
+        grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
+        grammar_label = grammar_file
+
     template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
 
-    # Optional name filter: `python3 scenario_tests.py refactor`
-    name_filter = sys.argv[1].lower() if len(sys.argv) > 1 else None
+    name_filter = args.filter.lower() if args.filter else None
     selected = [
         s for s in SCENARIOS
         if name_filter is None or name_filter in s.name.lower()
@@ -559,7 +604,7 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Running {len(selected)} scenario(s) against {endpoint}")
-    print(f"Model: {model_name}   Grammar: {grammar_file}\n")
+    print(f"Model: {model_name}   Grammar: {grammar_label}\n")
 
     results: list[TestResult] = []
     for scenario in selected:
