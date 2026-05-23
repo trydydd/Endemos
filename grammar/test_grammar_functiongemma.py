@@ -166,6 +166,103 @@ class FunctionGemmaGrammarTest(unittest.TestCase):
         """<response> blocks are not accepted by this grammar."""
         self.bad("<response>Done.</response>")
 
+    # ── function/parameter name edge cases ────────────────────────────────────
+
+    def test_dash_in_func_name_rejected(self) -> None:
+        """Dash is not in func-name-rest ([a-zA-Z0-9_]) — hyphenated names fail."""
+        self.bad("<start_function_call>call:my-func{}<end_function_call>")
+
+    def test_dot_in_func_name_rejected(self) -> None:
+        """Dot is not in func-name-rest — dotted names fail."""
+        self.bad("<start_function_call>call:my.func{}<end_function_call>")
+
+    def test_space_in_func_name_rejected(self) -> None:
+        """Space is not in func-name-rest — names with spaces fail."""
+        self.bad("<start_function_call>call:my func{}<end_function_call>")
+
+    def test_digit_first_param_name_rejected(self) -> None:
+        """Parameter names follow func-name; first char must be [a-zA-Z_]."""
+        self.bad(
+            "<start_function_call>"
+            "call:foo{1arg:<escape>val<escape>}"
+            "<end_function_call>"
+        )
+
+    # ── argument-list comma errors ────────────────────────────────────────────
+
+    def test_trailing_comma_rejected(self) -> None:
+        """args requires an arg after each comma — trailing comma has no following arg."""
+        self.bad(
+            "<start_function_call>"
+            "call:foo{a:<escape>val<escape>,}"
+            "<end_function_call>"
+        )
+
+    def test_leading_comma_rejected(self) -> None:
+        """A leading comma before any arg is not in the grammar."""
+        self.bad(
+            "<start_function_call>"
+            "call:foo{,a:<escape>val<escape>}"
+            "<end_function_call>"
+        )
+
+    def test_double_comma_rejected(self) -> None:
+        """Double comma between args is not allowed."""
+        self.bad(
+            "<start_function_call>"
+            "call:foo{a:<escape>1<escape>,,b:<escape>2<escape>}"
+            "<end_function_call>"
+        )
+
+    # ── structural errors ─────────────────────────────────────────────────────
+
+    def test_missing_braces_rejected(self) -> None:
+        """Function call must have { } — omitting them is not valid."""
+        self.bad("<start_function_call>call:foo<end_function_call>")
+
+    def test_extra_content_after_end_tag_rejected(self) -> None:
+        """Trailing text after <end_function_call> is not consumed by root."""
+        self.bad("<start_function_call>call:foo{}<end_function_call>extra")
+
+    def test_incomplete_escape_delimiter_rejected(self) -> None:
+        """Value with opening <escape> but no closing <escape> is invalid."""
+        self.bad(
+            "<start_function_call>"
+            "call:foo{a:<escape>val}"
+            "<end_function_call>"
+        )
+
+    # ── valid cases covering untested value content ───────────────────────────
+
+    def test_colon_in_value_valid(self) -> None:
+        """Colons are allowed in values — escape-value ::= [^<]* permits them."""
+        self.ok(
+            "<start_function_call>"
+            "call:foo{url:<escape>http://localhost:8080<escape>}"
+            "<end_function_call>"
+        )
+
+    def test_braces_in_value_valid(self) -> None:
+        """Curly braces are allowed in values — only < is excluded."""
+        self.ok(
+            "<start_function_call>"
+            "call:foo{data:<escape>{\"key\":\"val\"}<escape>}"
+            "<end_function_call>"
+        )
+
+    def test_four_args_valid(self) -> None:
+        """Four arguments — exercises the repetition in args ::= (arg ("," " "? arg)*)."""
+        self.ok(
+            "<start_function_call>"
+            "call:search{"
+            "q:<escape>python<escape>, "
+            "page:<escape>2<escape>, "
+            "limit:<escape>20<escape>, "
+            "sort:<escape>date<escape>"
+            "}"
+            "<end_function_call>"
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

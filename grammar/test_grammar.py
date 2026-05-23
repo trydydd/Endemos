@@ -461,6 +461,105 @@ class GrammarTest(unittest.TestCase):
         # root requires a tool or response block after think
         self.bad("<think>some thought</think>")
 
+    # ── required-field rejections for each tool ───────────────────────────────
+
+    def test_read_file_missing_path_rejected(self) -> None:
+        self.bad('<tool>{"tool":"read_file"}</tool>')
+
+    def test_delete_file_missing_path_rejected(self) -> None:
+        self.bad('<tool>{"tool":"delete_file"}</tool>')
+
+    def test_mkdir_missing_path_rejected(self) -> None:
+        self.bad('<tool>{"tool":"mkdir"}</tool>')
+
+    def test_move_file_missing_src_rejected(self) -> None:
+        # dst provided but src missing — grammar requires both in order
+        self.bad('<tool>{"tool":"move_file","dst":"b.py"}</tool>')
+
+    def test_move_file_missing_dst_rejected(self) -> None:
+        # src provided but dst missing
+        self.bad('<tool>{"tool":"move_file","src":"a.py"}</tool>')
+
+    def test_patch_file_missing_new_str_rejected(self) -> None:
+        # old_str present but new_str absent
+        self.bad('<tool>{"tool":"patch_file","path":"x.py","old_str":"foo"}</tool>')
+
+    def test_run_cmd_missing_command_rejected(self) -> None:
+        self.bad('<tool>{"tool":"run_cmd"}</tool>')
+
+    def test_run_cmd_workdir_only_rejected(self) -> None:
+        # workdir is optional but command is required — omitting command is invalid
+        self.bad('<tool>{"tool":"run_cmd","workdir":"tests"}</tool>')
+
+    # ── field-order violation rejections ──────────────────────────────────────
+    # The grammar fixes key order per tool; any permutation is rejected.
+
+    def test_patch_file_wrong_order_rejected(self) -> None:
+        # required order: path, old_str, new_str
+        self.bad('<tool>{"tool":"patch_file","old_str":"foo","path":"x.py","new_str":"bar"}</tool>')
+
+    def test_move_file_wrong_order_rejected(self) -> None:
+        # required order: src, dst
+        self.bad('<tool>{"tool":"move_file","dst":"b.py","src":"a.py"}</tool>')
+
+    def test_run_cmd_workdir_wrong_order_rejected(self) -> None:
+        # required order: command, workdir
+        self.bad('<tool>{"tool":"run_cmd","workdir":"tests","command":"pytest"}</tool>')
+
+    # ── list_dir boolean type enforcement ─────────────────────────────────────
+
+    def test_list_dir_recursive_string_rejected(self) -> None:
+        # "yes" is a string, not a JSON boolean; grammar only allows true|false
+        self.bad('<tool>{"tool":"list_dir","path":".","recursive":"yes"}</tool>')
+
+    def test_list_dir_recursive_number_rejected(self) -> None:
+        # 1 is a number; grammar requires bool ::= "true" | "false"
+        self.bad('<tool>{"tool":"list_dir","path":".","recursive":1}</tool>')
+
+    def test_list_dir_recursive_python_bool_rejected(self) -> None:
+        # Python/YAML capitalisation True is not valid JSON boolean
+        self.bad('<tool>{"tool":"list_dir","path":".","recursive":True}</tool>')
+
+    # ── invalid JSON string escape sequences ──────────────────────────────────
+
+    def test_invalid_unicode_escape_rejected(self) -> None:
+        # \uGGGG — G is not a hex digit; h ::= [0-9a-fA-F]
+        self.bad(r'<tool>{"tool":"write_file","path":"a.py","content":"bad\uGGGG"}</tool>')
+
+    def test_invalid_escape_char_rejected(self) -> None:
+        # \q — q is not in esc ::= ["\\/bfnrt] and is not a unicode escape
+        self.bad('<tool>{"tool":"write_file","path":"a.py","content":"bad\\q"}</tool>')
+
+    # ── structural / tag errors ───────────────────────────────────────────────
+
+    def test_missing_close_tag_rejected(self) -> None:
+        self.bad('<tool>{"tool":"read_file","path":"x"}')
+
+    def test_no_tags_rejected(self) -> None:
+        self.bad('{"tool":"read_file","path":"x"}')
+
+    def test_trailing_comma_in_json_rejected(self) -> None:
+        # Grammar has no trailing-comma production; after str ws it expects "}"
+        self.bad('<tool>{"tool":"read_file","path":"x",}</tool>')
+
+    def test_extra_field_rejected(self) -> None:
+        # Grammar enforces exact key sets — any extra key breaks the strict sequence
+        self.bad('<tool>{"tool":"read_file","path":"x","extra":"y"}</tool>')
+
+    # ── valid string edge cases ───────────────────────────────────────────────
+
+    def test_write_file_empty_string_values_valid(self) -> None:
+        # chars ::= ch* — zero chars is allowed; empty path is grammatically valid
+        self.ok('<tool>{"tool":"write_file","path":"","content":""}</tool>')
+
+    def test_write_file_double_backslash_valid(self) -> None:
+        # \\ in JSON → ch ::= "\\" esc, esc includes \\ ; then plain chars follow
+        self.ok(r'<tool>{"tool":"write_file","path":"a.py","content":"back\\slash"}</tool>')
+
+    def test_write_file_unicode_escape_in_content_valid(self) -> None:
+        # A (6 literal chars in model output) is valid: esc ::= "u" h h h h
+        self.ok('<tool>{"tool":"write_file","path":"a.py","content":"\\u0041"}</tool>')
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
