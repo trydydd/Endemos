@@ -293,8 +293,25 @@ def print_summary(
 
 def main() -> None:
     """Run both modes against every scenario and print a comparison table."""
+    import argparse
+    import datetime
+
+    parser = argparse.ArgumentParser(
+        description="Token benchmark: traditional (full-echo) vs Endemos (minimal-ack).",
+    )
+    parser.add_argument(
+        "--summary-file",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Write a structured JSON summary to PATH in addition to stdout. "
+            "Used by run_benchmark.py to collect results for aggregation."
+        ),
+    )
+    args = parser.parse_args()
+
     endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
-    model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-7b-instruct-q4_k_m")
+    model_name = os.getenv("MODEL_NAME", "Qwen_Qwen3.5-9B-Q4_K_M")
     temperature = float(os.getenv("TEMPERATURE", "0.2"))
 
     template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
@@ -323,6 +340,37 @@ def main() -> None:
     print(f"\nPer-call records written to {out_path}")
 
     print_summary(trad_totals, end_totals, all_records)
+
+    if args.summary_file:
+        summary_path = Path(args.summary_file)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        diff = trad_totals.total_tokens - end_totals.total_tokens
+        pct = round(diff / trad_totals.total_tokens * 100, 1) if trad_totals.total_tokens else 0.0
+        payload = {
+            "schema_version": 1,
+            "suite": "compare",
+            "model": model_name,
+            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "traditional": {
+                "prompt_tokens": trad_totals.prompt_tokens,
+                "completion_tokens": trad_totals.completion_tokens,
+                "total_tokens": trad_totals.total_tokens,
+            },
+            "endemos": {
+                "prompt_tokens": end_totals.prompt_tokens,
+                "completion_tokens": end_totals.completion_tokens,
+                "total_tokens": end_totals.total_tokens,
+            },
+            "savings": {
+                "total_tokens": diff,
+                "percent": pct,
+            },
+        }
+        summary_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"\nSummary written to {summary_path}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,119 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+
+# Cancel any in-progress run for the same workflow on the same branch.
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Run benchmark suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      # 4B model — fits comfortably in the 7 GB RAM available on standard runners.
+      MODEL_NAME: Qwen3.5-4B-Q4_K_M
+      MODEL_FILENAME: Qwen3.5-4B-Q4_K_M.gguf
+      MODEL_URL: https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+      MODEL_PATH: /tmp/models/Qwen3.5-4B-Q4_K_M.gguf
+      LLAMA_BIN: /tmp/llama.cpp/build/bin/llama-server
+      RESULTS_DIR: benchmark/results
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      # ── model cache ──────────────────────────────────────────────────────────
+      - name: Cache model
+        id: cache-model
+        uses: actions/cache@v4
+        with:
+          path: /tmp/models/${{ env.MODEL_FILENAME }}
+          key: model-qwen35-4b-q4km
+
+      - name: Download model (cache miss)
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/models
+          curl -L --fail --no-progress-meter \
+            -o "$MODEL_PATH" \
+            "$MODEL_URL"
+
+      # ── llama-server binary cache ─────────────────────────────────────────────
+      - name: Cache llama-server binary
+        id: cache-llama
+        uses: actions/cache@v4
+        with:
+          path: /tmp/llama.cpp/build/bin/llama-server
+          key: llama-server-${{ runner.os }}-${{ hashFiles('.github/llama-cpp-ref') }}
+
+      - name: Install build dependencies
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        run: sudo apt-get install -y --no-install-recommends build-essential cmake
+
+      - name: Build llama-server (cache miss)
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        run: |
+          REF=$(tr -d '[:space:]' < .github/llama-cpp-ref)
+          git clone https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
+          cd /tmp/llama.cpp
+          git checkout "$REF"
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DBUILD_SHARED_LIBS=OFF
+          cmake --build build --target llama-server -j$(nproc)
+
+      # ── grammar offline tests (no model required) ─────────────────────────────
+      - name: Grammar offline tests
+        run: |
+          cd grammar
+          python3 test_grammar.py
+
+      # ── benchmark orchestrator ────────────────────────────────────────────────
+      - name: Run benchmark (endemos only, no harness)
+        run: |
+          python3 benchmark/run_benchmark.py native \
+            --llama-server-bin "$LLAMA_BIN" \
+            --model-path "$MODEL_PATH" \
+            --results-dir "$RESULTS_DIR" \
+            --skip-harness \
+            --skip-compare
+
+      # ── aggregate (always — produces a report even on partial results) ─────────
+      - name: Aggregate results
+        if: always()
+        run: |
+          python3 benchmark/aggregate.py --results-dir "$RESULTS_DIR"
+
+      # ── upload artifacts ──────────────────────────────────────────────────────
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: benchmark/results/
+          retention-days: 90
+
+      # ── step summary ──────────────────────────────────────────────────────────
+      - name: Write step summary
+        if: always()
+        run: |
+          if [ -f benchmark/results/report.md ]; then
+            cat benchmark/results/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
