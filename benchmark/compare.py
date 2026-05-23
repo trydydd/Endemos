@@ -86,14 +86,18 @@ def call_model(
     messages: list[dict[str, str]],
     temperature: float = 0.2,
 ) -> dict[str, Any]:
-    """POST to llama.cpp's OpenAI-compatible endpoint with grammar constraint."""
+    """POST to llama.cpp's OpenAI-compatible endpoint.
+
+    Grammar is applied server-side via --grammar-file at startup;
+    the grammar argument is retained for API compatibility but not
+    sent in the request payload.
+    """
     resp = requests.post(
         endpoint,
         json={
             "model": model_name,
             "messages": messages,
             "temperature": temperature,
-            "grammar": grammar,
         },
         timeout=120,
     )

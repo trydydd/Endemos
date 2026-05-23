@@ -772,7 +772,9 @@ def main() -> None:
         grammar = None
         grammar_label = "none (Endemos prompt, no grammar)"
     else:
-        grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
+        # Grammar is applied server-side via --grammar-file at startup;
+        # do not duplicate it in per-request payloads.
+        grammar = None
         grammar_label = grammar_file
 
     template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
