@@ -82,15 +82,13 @@ class ModeTotals:
 def call_model(
     endpoint: str,
     model_name: str,
-    grammar: str,
     messages: list[dict[str, str]],
     temperature: float = 0.2,
 ) -> dict[str, Any]:
     """POST to llama.cpp's OpenAI-compatible endpoint.
 
-    Grammar is applied server-side via --grammar-file at startup;
-    the grammar argument is retained for API compatibility but not
-    sent in the request payload.
+    Grammar is applied server-side via --grammar-file at startup
+    and is not sent in the request payload.
     """
     resp = requests.post(
         endpoint,
@@ -163,7 +161,6 @@ def make_ack(
 def run_scenario(
     endpoint: str,
     model_name: str,
-    grammar: str,
     template: str,
     scenario: dict[str, Any],
     mode: str,
@@ -200,7 +197,7 @@ def run_scenario(
                 system_prompt = build_system_prompt(template, git)
                 messages = [{"role": "system", "content": system_prompt}, *conversation]
 
-                data = call_model(endpoint, model_name, grammar, messages, temperature)
+                data = call_model(endpoint, model_name, messages, temperature)
                 usage = data.get("usage", {})
                 totals.add(usage)
                 records.append(
@@ -300,7 +297,6 @@ def main() -> None:
     model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-7b-instruct-q4_k_m")
     temperature = float(os.getenv("TEMPERATURE", "0.2"))
 
-    grammar = (_REPO_ROOT / "grammar" / "tools.gbnf").read_text(encoding="utf-8")
     template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
     scenarios = json.loads((_REPO_ROOT / "benchmark" / "prompts.json").read_text(encoding="utf-8"))
 
@@ -312,7 +308,7 @@ def main() -> None:
         print(f"\n── running mode: {mode} ──")
         for scenario in scenarios:
             print(f"  scenario: {scenario['name']}")
-            records, totals = run_scenario(endpoint, model_name, grammar, template, scenario, mode, temperature)
+            records, totals = run_scenario(endpoint, model_name, template, scenario, mode, temperature)
             all_records.extend(records)
             mode_totals.prompt_tokens += totals.prompt_tokens
             mode_totals.completion_tokens += totals.completion_tokens

@@ -109,7 +109,7 @@ Single-call `prompt_tokens` with a minimal user message, measured directly:
 Schema-only saves **169 tokens per call** (41%) vs. full.
 For a typical 2-call scenario that is ~338 tokens saved per scenario run.
 
-### The descriptions are load-bearing
+### The descriptions are required
 
 Testing schema-only and minimal templates against `file_create_simple` both caused
 generation to hang. Server logs revealed the cause:
