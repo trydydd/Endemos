@@ -106,16 +106,28 @@ active model.
 
 ---
 
+## Qwen2.5 models fail scenario tests
+
+`Qwen2.5-Coder` and other Qwen2.5-generation models do not reliably support
+tool calling in the Endemos format.  Scenario tests fail with this model
+family — the model produces malformed or incomplete tool JSON even with the
+GBNF grammar applied.
+
+**Use Qwen3.5-9B** (or any Qwen3-generation model).  Qwen3.5-9B passes all
+13 scenario tests and is the current benchmark and Docker default.
+
+The Qwen2.5-Coder-1.5B model is retained in the sandbox model notes as a
+fast download for grammar iteration only (offline grammar tests, single-call
+token measurement).  Do not use it for end-to-end scenario or benchmark runs.
+
+---
+
 ## Model configuration
 
 | Target | Dockerfile | Model | Size |
 |--------|------------|-------|------|
-| GPU (DGX Spark, ARM64) | `Dockerfile` | `bartowski/google_functiongemma-270m-it-GGUF` Q4\_K\_M | 250 MB |
-| CPU (x86-64) | `Dockerfile.cpu` | same | 250 MB |
-
-> **TODO:** Switch both targets to `Qwen2.5-Coder-1.5B-Instruct-Q4_K_M`
-> (bartowski, ~1 GB).  FunctionGemma's special tokens bypass the GBNF grammar;
-> Qwen2.5-Coder works correctly end-to-end (confirmed live on x86 CPU).
+| GPU (DGX Spark, ARM64) | `Dockerfile` | `bartowski/Qwen_Qwen3.5-9B-GGUF` Q4\_K\_M | 6.17 GB |
+| CPU (x86-64) | `Dockerfile.cpu` | same | 6.17 GB |
 
 ---
 
@@ -161,14 +173,28 @@ agents can follow these steps directly without re-discovering them.
 
 ### What's pre-installed in the sandbox
 
-| Path | What it is |
+Nothing is pre-installed in a fresh session — the sandbox is ephemeral.
+Build llama-server from source and download models as described below.
+
+| Path (after setup) | What it is |
 |------|-----------|
-| `/tmp/llama-b9294/llama-b9294/llama-server` | Compiled llama-server b9294 (`0f3cb3fc8`) — **use this one** |
-| `/tmp/llama-b9294/llama-b9294/` | All shared libs for b9294 build |
-| `/tmp/llama.cpp/build/bin/llama-server` | Older build — works but lacks `--reasoning` flag |
-| `/tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf` | 6.17 GB — current benchmark model |
+| `/tmp/llama.cpp/build/bin/llama-server` | llama-server built from source (current session) |
+| `/tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB — current benchmark model |
 | `/tmp/models/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf` | 941 MB — fast, reliable with GBNF |
 | `/tmp/models/google_functiongemma-270m-it-Q4_K_M.gguf` | 242 MB — **do not use** (special tokens bypass GBNF) |
+
+### Building llama-server from source
+
+```bash
+cd /tmp
+git clone --depth=1 https://github.com/ggml-org/llama.cpp.git llama.cpp
+cd llama.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target llama-server -j4
+# Binary at: /tmp/llama.cpp/build/bin/llama-server
+```
+
+Takes ~5–10 minutes on 4 cores.
 
 ### Model notes
 
@@ -197,12 +223,30 @@ curl -L -o /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf \
 
 Expect ~15–25 minutes.
 
-### Starting llama-server (current setup — b9294 + Qwen3.5-9B)
+### Starting llama-server
+
+Grammar is applied at server startup via `--grammar-file`.  Start a separate
+instance for each mode (endemos uses grammar; pi harness does not).
+
+**Endemos mode (grammar-constrained):**
 
 ```bash
-export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
+/tmp/llama.cpp/build/bin/llama-server \
+    -m /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf \
+    -ngl 0 \
+    -t 4 \
+    -c 8192 \
+    --host 0.0.0.0 \
+    --port 8080 \
+    --reasoning off \
+    --grammar-file /home/user/Endemos/grammar/tools.gbnf \
+    > /tmp/llama-server.log 2>&1 &
+```
 
-/tmp/llama-b9294/llama-b9294/llama-server \
+**Pi harness / no-grammar mode:**
+
+```bash
+/tmp/llama.cpp/build/bin/llama-server \
     -m /tmp/models/Qwen_Qwen3.5-9B-Q4_K_M.gguf \
     -ngl 0 \
     -t 4 \
@@ -217,9 +261,10 @@ Key flags:
 - `-ngl 0` — no GPU layers (CPU-only sandbox)
 - `-t 4` — use all 4 CPU threads
 - `--reasoning off` — disable Qwen3.5's thinking/scratchpad mode; **required** or the model emits long `<think>` blocks before every response, inflating token counts and sometimes confusing the grammar
+- `--grammar-file` — applies GBNF constraint globally to all requests on this instance; omit for pi harness runs
 - `--flash-attn auto` can be added but is a no-op without GPU; omit to keep logs clean
 
-Model load time: ~60–90 seconds for the 9B.
+Model load time: ~10–15 seconds for the 9B (built from source, no shared lib overhead).
 
 ### Waiting for the server to be ready
 
@@ -249,17 +294,19 @@ python3 test_grammar_functiongemma.py # 33 tests
 
 ### Running the end-to-end scenario tests (server required)
 
+> **Default: always run a single scenario unless a full suite run is explicitly requested.**
+> Use a name fragment to pick one scenario; only run the full suite when specifically asked to.
+
 ```bash
 cd /home/user/Endemos
-export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
 export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
 
-# Validate a single scenario before full run
+# Default: run a single scenario by name fragment
 python3 benchmark/scenario_tests.py --list-scenarios    # show all available scenarios
 python3 benchmark/scenario_tests.py file_delete         # run one scenario by name fragment
 
-# Full suite
+# Full suite — only when explicitly requested
 python3 benchmark/scenario_tests.py --mode endemos      # grammar-constrained (13/13 expected)
 python3 benchmark/scenario_tests.py --mode harness      # pi subprocess, no grammar (11/13 expected)
 ```
@@ -275,7 +322,6 @@ python3 benchmark/scenario_tests.py --mode harness
 
 ```bash
 cd /home/user/Endemos
-export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
 export LLAMA_ENDPOINT=http://localhost:8080/v1/chat/completions
 export MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
 
@@ -339,13 +385,10 @@ each scenario runs in its own temp directory, so isolation is automatic.
 
 ### Gotchas confirmed in the sandbox
 
-**1. `LD_LIBRARY_PATH` must be set.**  The llama-server binary links against
-shared libraries in the same build directory.  Without this, it fails at
-startup with `error while loading shared libraries: libggml.so`.
-
-```bash
-export LD_LIBRARY_PATH=/tmp/llama-b9294/llama-b9294:$LD_LIBRARY_PATH
-```
+**1. `LD_LIBRARY_PATH` is not needed when building from source.**  The
+source build (`-DBUILD_SHARED_LIBS=OFF`) produces a statically-linked binary
+with no external shared-library dependencies.  No `LD_LIBRARY_PATH` export
+is required.
 
 **2. Global git config has commit signing enabled.**  The sandbox git config
 configures a signing server.  Any fresh `git init` repo (including the temp

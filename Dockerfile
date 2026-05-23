@@ -4,13 +4,13 @@ FROM --platform=linux/arm64 nvidia/cuda:12.8.1-devel-ubuntu22.04
 
 # Override at build time to swap models:
 #   docker compose build --build-arg MODEL_URL=https://... --build-arg MODEL_FILENAME=my-model.gguf
-ARG MODEL_URL=https://huggingface.co/bartowski/google_functiongemma-270m-it-GGUF/resolve/main/google_functiongemma-270m-it-Q4_K_M.gguf
-ARG MODEL_FILENAME=google_functiongemma-270m-it-Q4_K_M.gguf
+ARG MODEL_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf
+ARG MODEL_FILENAME=Qwen_Qwen3.5-9B-Q4_K_M.gguf
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV MODEL_PATH=/models/${MODEL_FILENAME}
-ENV MODEL_NAME=functiongemma-270m-it
-ENV SYSTEM_ROLE=developer
+ENV MODEL_NAME=Qwen_Qwen3.5-9B-Q4_K_M
+ENV SYSTEM_ROLE=system
 ENV CTX_SIZE=8192
 ENV LLAMA_PORT=8080
 

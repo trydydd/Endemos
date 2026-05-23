@@ -192,17 +192,15 @@ def call_model(
 ) -> dict[str, Any]:
     """POST to llama.cpp's OpenAI-compatible endpoint.
 
-    If grammar is a non-empty string it is sent as the 'grammar' field which
-    constrains generation token-by-token.  Pass None (or '') to omit the field
-    entirely — this is the baseline 'no grammar' mode used for comparison.
+    Grammar is applied server-side via --grammar-file at startup.
+    The grammar parameter is retained for future use but not sent
+    in the request payload.
     """
     payload: dict[str, Any] = {
         "model": model_name,
         "messages": messages,
         "temperature": temperature,
     }
-    if grammar:
-        payload["grammar"] = grammar
     resp = requests.post(endpoint, json=payload, timeout=120)
     resp.raise_for_status()
     return resp.json()
@@ -772,10 +770,13 @@ def main() -> None:
         grammar = None
         grammar_label = "none (Endemos prompt, no grammar)"
     else:
-        grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
+        # Grammar is applied server-side via --grammar-file at startup;
+        # do not duplicate it in per-request payloads.
+        grammar = None
         grammar_label = grammar_file
 
-    template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
+    template_file = os.getenv("TEMPLATE_FILE", "chat_template.jinja")
+    template = (_REPO_ROOT / "templates" / template_file).read_text(encoding="utf-8")
 
     name_filter = args.scenario.lower() if args.scenario else None
     selected = [
