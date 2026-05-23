@@ -47,7 +47,7 @@ jobs:
         if: steps.cache-model.outputs.cache-hit != 'true'
         run: |
           mkdir -p /tmp/models
-          curl -L --progress-bar \
+          curl -L --fail --no-progress-meter \
             -o "$MODEL_PATH" \
             "$MODEL_URL"
 
@@ -59,10 +59,14 @@ jobs:
           path: /tmp/llama.cpp/build/bin/llama-server
           key: llama-server-${{ runner.os }}-${{ hashFiles('.github/llama-cpp-ref') }}
 
+      - name: Install build dependencies
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        run: sudo apt-get install -y --no-install-recommends build-essential cmake
+
       - name: Build llama-server (cache miss)
         if: steps.cache-llama.outputs.cache-hit != 'true'
         run: |
-          REF=$(cat .github/llama-cpp-ref | tr -d '[:space:]')
+          REF=$(tr -d '[:space:]' < .github/llama-cpp-ref)
           git clone https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
           cd /tmp/llama.cpp
           git checkout "$REF"
