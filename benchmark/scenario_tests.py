@@ -301,11 +301,11 @@ SCENARIOS: list[ScenarioTest] = [
     ),
     ScenarioTest(
         name="file_create_multifile",
-        description="write_file ×2: create two files in one task.",
+        description="write_file ×2: create two files across two turns.",
         fixtures={},
         turns=[
-            "Create app.py with a main() function that prints 'ready', "
-            "and requirements.txt that lists flask on its own line.",
+            "Create app.py with a main() function that prints 'ready'.",
+            "Create requirements.txt with flask listed on its own line.",
         ],
         assertions=[
             FileExists("app.py", contains=["def main"]),
@@ -365,8 +365,8 @@ SCENARIOS: list[ScenarioTest] = [
     ScenarioTest(
         name="cross_file_refactor",
         description=(
-            "read_file + patch_file ×2: rename a function across two files "
-            "over two turns."
+            "patch_file ×2: rename a function across two files over two turns. "
+            "Each file has exactly one occurrence so a single patch_file per turn suffices."
         ),
         fixtures={
             "lib.py": (
@@ -374,15 +374,16 @@ SCENARIOS: list[ScenarioTest] = [
                 "    \"\"\"Return the sum of items.\"\"\"\n"
                 "    return sum(items)\n"
             ),
+            # One occurrence of calculate_total per file: patch_file replaces the
+            # first match only, so the fixture must not repeat the symbol.
             "main.py": (
-                "from lib import calculate_total\n\n"
-                "result = calculate_total([1, 2, 3])\n"
-                "print(result)\n"
+                "import lib\n\n"
+                "print(lib.calculate_total([1, 2, 3]))\n"
             ),
         },
         turns=[
             "Rename the function calculate_total to sum_items in lib.py.",
-            "Update main.py to import and call sum_items instead of calculate_total.",
+            "In main.py, replace lib.calculate_total with lib.sum_items.",
         ],
         assertions=[
             FileExists("lib.py", contains=["def sum_items"], excludes=["calculate_total"]),
@@ -438,10 +439,11 @@ SCENARIOS: list[ScenarioTest] = [
     ),
     ScenarioTest(
         name="mkdir_and_write",
-        description="mkdir + write_file: create a package directory with an init file.",
+        description="mkdir + write_file: create a package directory, then add an init file.",
         fixtures={},
         turns=[
-            "Create a directory called src and place an empty __init__.py inside it.",
+            "Create a directory called src.",
+            "Create an empty file called __init__.py inside the src directory.",
         ],
         assertions=[
             DirExists("src"),

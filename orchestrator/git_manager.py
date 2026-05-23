@@ -18,6 +18,7 @@ class GitManager:
             self._run(["git", "init"])
         self._run(["git", "config", "user.name", "endemos"])
         self._run(["git", "config", "user.email", "endemos@local"])
+        self._run(["git", "config", "commit.gpgsign", "false"])
         if not initialized:
             (self.repo_path / ".gitkeep").touch(exist_ok=True)
             self._run(["git", "add", "-A"])
