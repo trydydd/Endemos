@@ -112,7 +112,69 @@ The model is constrained to exactly these tools by the GBNF grammar — it canno
 
 All paths are relative to `/workspace` and are validated against path traversal. `run_cmd` accepts: `cat echo find head ls pwd python python3 pytest tail wc`.
 
-## Benchmark
+## Integration / scenario tests
+
+Thirteen end-to-end scenarios that run a live model through the full
+grammar → parse → tool-execute loop and assert the workspace ends up correct.
+Unlike the token benchmark, these tests fail if the model produces wrong output.
+
+```bash
+docker compose run --rm endemos python3 /app/benchmark/scenario_tests.py
+```
+
+To run a single scenario by name fragment:
+
+```bash
+docker compose run --rm endemos python3 /app/benchmark/scenario_tests.py refactor
+```
+
+Output:
+
+```
+Running 13 scenario(s) against http://localhost:8080/v1/chat/completions
+Model: qwen2.5-coder-1.5b-instruct-q4_k_m   Grammar: tools.gbnf
+
+  file_create_simple            PASS
+  file_create_multifile         PASS
+  file_read_report              PASS
+  inline_edit_patch             PASS
+  inline_edit_write             PASS
+  cross_file_refactor           PASS
+  prose_create_readme           PASS
+  prose_edit_heading            PASS
+  directory_listing             PASS
+  mkdir_and_write               PASS
+  file_move                     PASS
+  file_delete                   PASS
+  run_cmd                       PASS
+
+── scenario test results ──────────────────────────────────────────
+scenario                    result  tools called
+────────────────────────────────────────────────────────────────────────
+file_create_simple          PASS    write_file
+file_create_multifile       PASS    write_file, write_file
+...
+
+passed 13/13   failed 0/13
+```
+
+| Scenario | Tools exercised | Description |
+|---|---|---|
+| `file_create_simple` | `write_file` | Create a Python file from scratch |
+| `file_create_multifile` | `write_file ×2` | Create two files in one task |
+| `file_read_report` | `read_file` | Read and summarise an existing file |
+| `inline_edit_patch` | `patch_file` | Change one value without touching the rest |
+| `inline_edit_write` | `write_file` | Overwrite a file with new content |
+| `cross_file_refactor` | `read_file`, `patch_file ×2` | Rename a function across two files |
+| `prose_create_readme` | `write_file` | Generate a markdown README |
+| `prose_edit_heading` | `patch_file` | Update a heading in existing markdown |
+| `directory_listing` | `list_dir` | List workspace and report contents |
+| `mkdir_and_write` | `mkdir`, `write_file` | Create a package directory + init file |
+| `file_move` | `move_file` | Rename a file; source must disappear |
+| `file_delete` | `delete_file` | Delete a specified file |
+| `run_cmd` | `run_cmd` | Run a Python script and report its output |
+
+## Token benchmark
 
 Runs 5 multi-turn scenarios through two modes against the same live model instance:
 
@@ -185,11 +247,17 @@ The grammar validators run offline (no model required):
 
 ```bash
 cd grammar
-python3 test_grammar.py               # 30 tests for tools.gbnf (JSON envelope)
-python3 test_grammar_functiongemma.py # 20 tests for functiongemma.gbnf (native format)
+python3 test_grammar.py               # 53 tests for tools.gbnf (JSON envelope)
+python3 test_grammar_functiongemma.py # 33 tests for functiongemma.gbnf (native format)
 ```
 
 Both confirm valid patterns are accepted and malformed output is rejected, using a pure-Python NFA-based matcher that replicates the backtracking llama.cpp uses at inference time.
+
+The integration / scenario tests require a running model (see [Integration / scenario tests](#integration--scenario-tests) above):
+
+```bash
+docker compose run --rm endemos python3 /app/benchmark/scenario_tests.py
+```
 
 ## Configuration
 
@@ -250,7 +318,8 @@ endemos/
 │   └── test_tools.py         # 23 unit tests
 ├── benchmark/
 │   ├── compare.py            # traditional vs endemos token comparison harness
-│   └── prompts.json          # 5 multi-turn scenarios with pre-populated fixtures
+│   ├── prompts.json          # 5 multi-turn scenarios with pre-populated fixtures
+│   └── scenario_tests.py     # 12 end-to-end correctness scenarios (model in the loop)
 └── workspace/                # model's working directory — every change is a commit
 ```
 

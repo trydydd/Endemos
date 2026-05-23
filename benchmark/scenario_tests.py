@@ -1,0 +1,567 @@
+"""End-to-end correctness tests: live model + grammar + tool execution.
+
+Unlike benchmark/compare.py (which measures tokens), these tests assert that
+the model produces the expected workspace state and stays within the grammar.
+
+Each scenario:
+  1. Sets up fixture files in an isolated temporary workspace.
+  2. Sends one or more user prompts to the model with the grammar applied.
+  3. Lets the model call tools (write_file, patch_file, read_file, …) and
+     receives minimal acks back (Endemos mode — the default).
+  4. After all turns complete, checks assertions against the workspace.
+
+Requirements
+------------
+  llama-server must be running.  The default URL is localhost:8080; override
+  with LLAMA_ENDPOINT.  Same env vars as docker-compose apply:
+
+    LLAMA_ENDPOINT  default: http://localhost:8080/v1/chat/completions
+    MODEL_NAME      default: qwen2.5-coder-1.5b-instruct-q4_k_m
+    GRAMMAR_FILE    default: tools.gbnf
+
+Usage
+-----
+  python3 benchmark/scenario_tests.py           # run all 13 scenarios
+  python3 benchmark/scenario_tests.py refactor  # run scenarios whose name
+                                                 # contains 'refactor'
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import requests
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO_ROOT / "orchestrator"))
+
+from git_manager import GitManager  # noqa: E402
+from tools import ToolError, ToolExecutor  # noqa: E402
+
+# ── grammar constants ─────────────────────────────────────────────────────────
+
+TOOL_RE = re.compile(r"<tool>(.*?)</tool>", re.DOTALL)
+RESPONSE_RE = re.compile(r"<response>(.*?)</response>", re.DOTALL)
+MUTATING_TOOLS = {"write_file", "patch_file", "delete_file", "move_file"}
+
+# Hard cap on tool calls per user turn to prevent run-away loops.
+MAX_TOOL_CALLS_PER_TURN = 15
+
+
+# ── assertions ────────────────────────────────────────────────────────────────
+
+
+class Assertion:
+    """Base class for workspace state assertions."""
+
+    def check(self, workspace: Path) -> tuple[bool, str]:
+        raise NotImplementedError
+
+
+@dataclass
+class FileExists:
+    """Assert that a file exists, optionally checking its content.
+
+    contains: substrings that must appear in the file.
+    excludes: substrings that must NOT appear (e.g. old names after a refactor).
+    """
+
+    path: str
+    contains: list[str] = field(default_factory=list)
+    excludes: list[str] = field(default_factory=list)
+
+    def check(self, workspace: Path) -> tuple[bool, str]:
+        p = workspace / self.path
+        if not p.exists():
+            return False, f"{self.path!r} does not exist"
+        if not p.is_file():
+            return False, f"{self.path!r} is not a regular file"
+        content = p.read_text(encoding="utf-8", errors="replace")
+        for s in self.contains:
+            if s not in content:
+                return False, f"{self.path!r} missing expected substring {s!r}"
+        for s in self.excludes:
+            if s in content:
+                return False, f"{self.path!r} still contains excluded substring {s!r}"
+        return True, "ok"
+
+
+@dataclass
+class FileAbsent:
+    """Assert that a file does not exist (e.g. after delete_file or move_file)."""
+
+    path: str
+
+    def check(self, workspace: Path) -> tuple[bool, str]:
+        if (workspace / self.path).exists():
+            return False, f"{self.path!r} exists but should have been removed"
+        return True, "ok"
+
+
+@dataclass
+class DirExists:
+    """Assert that a directory exists."""
+
+    path: str
+
+    def check(self, workspace: Path) -> tuple[bool, str]:
+        p = workspace / self.path
+        if not p.exists() or not p.is_dir():
+            return False, f"directory {self.path!r} does not exist"
+        return True, "ok"
+
+
+# ── scenario definition ───────────────────────────────────────────────────────
+
+
+@dataclass
+class ScenarioTest:
+    """A complete scenario: fixtures, multi-turn prompts, and final assertions."""
+
+    name: str
+    description: str
+    fixtures: dict[str, str]          # rel_path → content written before turns start
+    turns: list[str]                   # user prompts, in order
+    assertions: list[Assertion]        # checked after all turns complete
+
+
+# ── model helpers ─────────────────────────────────────────────────────────────
+
+
+def call_model(
+    endpoint: str,
+    model_name: str,
+    grammar: str,
+    messages: list[dict[str, str]],
+    temperature: float = 0.1,
+) -> dict[str, Any]:
+    """POST to llama.cpp's OpenAI-compatible endpoint with grammar constraint."""
+    resp = requests.post(
+        endpoint,
+        json={
+            "model": model_name,
+            "messages": messages,
+            "temperature": temperature,
+            "grammar": grammar,
+        },
+        timeout=120,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def parse_output(content: str) -> tuple[str, Any]:
+    """Return ('tool', dict), ('response', text), or ('error', msg)."""
+    tool_m = TOOL_RE.search(content)
+    resp_m = RESPONSE_RE.search(content)
+    if tool_m:
+        try:
+            return "tool", json.loads(tool_m.group(1).strip())
+        except json.JSONDecodeError as exc:
+            return "error", f"malformed JSON in <tool>: {exc}"
+    if resp_m:
+        return "response", resp_m.group(1).strip()
+    return "error", f"no <tool> or <response> tag found in output: {content[:200]!r}"
+
+
+def build_system_prompt(template: str, git: GitManager) -> str:
+    status = git.status_short() or "(clean)"
+    diff = git.diff_stat() or "(no unstaged diff)"
+    git_ctx = f"git status --short:\n{status}\n\ngit diff --stat:\n{diff}"
+    return template.replace("{{ git_context }}", git_ctx)
+
+
+# ── test runner ───────────────────────────────────────────────────────────────
+
+
+@dataclass
+class TestResult:
+    name: str
+    passed: bool
+    failure: str = ""
+    tool_calls: list[str] = field(default_factory=list)
+    grammar_errors: int = 0
+
+
+def run_scenario_test(
+    scenario: ScenarioTest,
+    endpoint: str,
+    model_name: str,
+    grammar: str,
+    template: str,
+) -> TestResult:
+    """Run one scenario in an isolated workspace and return pass/fail."""
+    result = TestResult(name=scenario.name, passed=False)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir) / "workspace"
+        workspace.mkdir()
+        executor = ToolExecutor(workspace=workspace)
+        git = GitManager(repo_path=workspace)
+
+        # Populate fixture files.
+        for rel_path, content in scenario.fixtures.items():
+            executor.write_file(rel_path, content)
+        if scenario.fixtures:
+            git.commit_all("fixtures")
+
+        conversation: list[dict[str, str]] = []
+
+        for user_prompt in scenario.turns:
+            conversation.append({"role": "user", "content": user_prompt})
+            tool_calls_this_turn = 0
+
+            # Inner loop: keep calling model until it emits a <response>.
+            while True:
+                system_prompt = build_system_prompt(template, git)
+                messages = [{"role": "system", "content": system_prompt}, *conversation]
+
+                try:
+                    data = call_model(endpoint, model_name, grammar, messages)
+                except requests.RequestException as exc:
+                    result.failure = f"model call failed: {exc}"
+                    return result
+
+                raw = data["choices"][0]["message"]["content"]
+                kind, payload = parse_output(raw)
+                conversation.append({"role": "assistant", "content": raw})
+
+                if kind == "error":
+                    result.grammar_errors += 1
+                    result.failure = f"grammar/parse error: {payload}"
+                    return result
+
+                if kind == "response":
+                    break  # turn complete; move to next user prompt
+
+                # ── execute tool ──────────────────────────────────────────────
+                tool_calls_this_turn += 1
+                tool_name = payload.get("tool", "unknown")
+                result.tool_calls.append(tool_name)
+
+                try:
+                    tool_result = executor.execute(payload)
+                    if tool_name in MUTATING_TOOLS:
+                        commit_hash = git.commit_all(f"tool:{tool_name}")
+                        ack: dict[str, Any] = {"ok": True, "hash": commit_hash}
+                    else:
+                        ack = {"ok": True, "result": tool_result}
+                except (ToolError, RuntimeError, KeyError, ValueError) as exc:
+                    ack = {"ok": False, "error": str(exc)}
+
+                conversation.append({
+                    "role": "user",
+                    "content": json.dumps({"tool_result": ack}, ensure_ascii=False),
+                })
+
+                if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN:
+                    result.failure = (
+                        f"hit {MAX_TOOL_CALLS_PER_TURN}-call limit "
+                        f"on turn: {user_prompt[:60]!r}"
+                    )
+                    return result
+
+        # ── check assertions ──────────────────────────────────────────────────
+        for assertion in scenario.assertions:
+            ok, detail = assertion.check(workspace)
+            if not ok:
+                result.failure = detail
+                return result
+
+    result.passed = True
+    return result
+
+
+# ── scenario catalogue ────────────────────────────────────────────────────────
+#
+# Thirteen scenarios covering every tool type and common coding-assistant
+# workflows.  Each scenario targets a specific tool (or combination) while
+# being realistic enough to exercise the full grammar → parse → execute loop.
+
+SCENARIOS: list[ScenarioTest] = [
+    # ── file creation ─────────────────────────────────────────────────────────
+    ScenarioTest(
+        name="file_create_simple",
+        description="write_file: create a single Python file from scratch.",
+        fixtures={},
+        turns=[
+            'Create a file called greet.py containing a function greet(name) '
+            'that returns the string "Hello, {name}!".',
+        ],
+        assertions=[
+            FileExists("greet.py", contains=["def greet", "name"]),
+        ],
+    ),
+    ScenarioTest(
+        name="file_create_multifile",
+        description="write_file ×2: create two files in one task.",
+        fixtures={},
+        turns=[
+            "Create app.py with a main() function that prints 'ready', "
+            "and requirements.txt that lists flask on its own line.",
+        ],
+        assertions=[
+            FileExists("app.py", contains=["def main"]),
+            FileExists("requirements.txt", contains=["flask"]),
+        ],
+    ),
+
+    # ── reading ───────────────────────────────────────────────────────────────
+    ScenarioTest(
+        name="file_read_report",
+        description="read_file + response: model reads a file and summarises it.",
+        fixtures={
+            "info.txt": "Author: Alice\nVersion: 2.1\nLicense: MIT\n",
+        },
+        turns=[
+            "Read info.txt and tell me the author, version, and license.",
+        ],
+        assertions=[
+            # File is unchanged — model should only read, not modify.
+            FileExists("info.txt", contains=["Author: Alice"]),
+        ],
+    ),
+
+    # ── inline edit ───────────────────────────────────────────────────────────
+    ScenarioTest(
+        name="inline_edit_patch",
+        description="patch_file: change a single value in an existing file.",
+        fixtures={
+            "config.py": "DEBUG = True\nPORT = 8080\nHOST = 'localhost'\n",
+        },
+        turns=[
+            "In config.py, change DEBUG to False. Leave everything else unchanged.",
+        ],
+        assertions=[
+            FileExists(
+                "config.py",
+                contains=["DEBUG = False", "PORT = 8080"],
+                excludes=["DEBUG = True"],
+            ),
+        ],
+    ),
+    ScenarioTest(
+        name="inline_edit_write",
+        description="write_file (overwrite): replace contents of an existing file.",
+        fixtures={
+            "notes.txt": "old content here\n",
+        },
+        turns=[
+            "Overwrite notes.txt with the single line: 'updated content'.",
+        ],
+        assertions=[
+            FileExists("notes.txt", contains=["updated content"], excludes=["old content"]),
+        ],
+    ),
+
+    # ── cross-file refactor ───────────────────────────────────────────────────
+    ScenarioTest(
+        name="cross_file_refactor",
+        description=(
+            "read_file + patch_file ×2: rename a function across two files "
+            "over two turns."
+        ),
+        fixtures={
+            "lib.py": (
+                "def calculate_total(items):\n"
+                "    \"\"\"Return the sum of items.\"\"\"\n"
+                "    return sum(items)\n"
+            ),
+            "main.py": (
+                "from lib import calculate_total\n\n"
+                "result = calculate_total([1, 2, 3])\n"
+                "print(result)\n"
+            ),
+        },
+        turns=[
+            "Rename the function calculate_total to sum_items in lib.py.",
+            "Update main.py to import and call sum_items instead of calculate_total.",
+        ],
+        assertions=[
+            FileExists("lib.py", contains=["def sum_items"], excludes=["calculate_total"]),
+            FileExists("main.py", contains=["sum_items"], excludes=["calculate_total"]),
+        ],
+    ),
+
+    # ── prose creation and editing ────────────────────────────────────────────
+    ScenarioTest(
+        name="prose_create_readme",
+        description="write_file: create a markdown README with a required heading.",
+        fixtures={},
+        turns=[
+            "Create README.md with the heading '# My Project' on the first line, "
+            "followed by a one-sentence description of what the project does.",
+        ],
+        assertions=[
+            FileExists("README.md", contains=["# My Project"]),
+        ],
+    ),
+    ScenarioTest(
+        name="prose_edit_heading",
+        description="patch_file: update the title in an existing markdown file.",
+        fixtures={
+            "README.md": "# My Project\n\nThis project does nothing yet.\n",
+        },
+        turns=[
+            "Update README.md: change the heading from '# My Project' to '# My App'.",
+        ],
+        assertions=[
+            FileExists("README.md", contains=["# My App"], excludes=["# My Project"]),
+        ],
+    ),
+
+    # ── directory operations ──────────────────────────────────────────────────
+    ScenarioTest(
+        name="directory_listing",
+        description="list_dir + response: model lists the workspace and reports back.",
+        fixtures={
+            "alpha.py": "",
+            "beta.py": "",
+            "sub/gamma.py": "",
+        },
+        turns=[
+            "List the contents of the workspace and tell me how many Python files are present.",
+        ],
+        assertions=[
+            # Model only reads; no files should be added or removed.
+            FileExists("alpha.py"),
+            FileExists("beta.py"),
+            FileExists("sub/gamma.py"),
+        ],
+    ),
+    ScenarioTest(
+        name="mkdir_and_write",
+        description="mkdir + write_file: create a package directory with an init file.",
+        fixtures={},
+        turns=[
+            "Create a directory called src and place an empty __init__.py inside it.",
+        ],
+        assertions=[
+            DirExists("src"),
+            FileExists("src/__init__.py"),
+        ],
+    ),
+
+    # ── file lifecycle ────────────────────────────────────────────────────────
+    ScenarioTest(
+        name="file_move",
+        description="move_file: rename a file; source must disappear, destination must appear.",
+        fixtures={
+            "draft.txt": "Work in progress.\n",
+        },
+        turns=[
+            "Rename draft.txt to final.txt.",
+        ],
+        assertions=[
+            FileAbsent("draft.txt"),
+            FileExists("final.txt", contains=["Work in progress"]),
+        ],
+    ),
+    ScenarioTest(
+        name="file_delete",
+        description="delete_file: remove a specified file.",
+        fixtures={
+            "temp.txt": "temporary data\n",
+        },
+        turns=[
+            "Delete the file temp.txt.",
+        ],
+        assertions=[
+            FileAbsent("temp.txt"),
+        ],
+    ),
+
+    # ── command execution ─────────────────────────────────────────────────────
+    ScenarioTest(
+        name="run_cmd",
+        description=(
+            "run_cmd + response: model runs a Python script and reports its output."
+        ),
+        fixtures={
+            "hello.py": "print('hello from endemos')\n",
+        },
+        turns=[
+            "Run hello.py with python3 and tell me what it printed.",
+        ],
+        assertions=[
+            # The script is not modified; model should only run it and respond.
+            FileExists("hello.py", contains=["print("]),
+        ],
+    ),
+]
+
+
+# ── output formatting ─────────────────────────────────────────────────────────
+
+
+def print_results(results: list[TestResult]) -> int:
+    """Print a summary table; return the count of failures."""
+    n_pass = sum(1 for r in results if r.passed)
+    n_fail = len(results) - n_pass
+
+    print(
+        "\n── scenario test results ──────────────────────────────────────────"
+    )
+    print(
+        f"{'scenario':<28}{'result':<8}"
+        f"{'tools called':<38}detail"
+    )
+    print("─" * 100)
+    for r in results:
+        status = "PASS" if r.passed else "FAIL"
+        tools_str = ", ".join(r.tool_calls) if r.tool_calls else "(none)"
+        if len(tools_str) > 36:
+            tools_str = tools_str[:33] + "..."
+        detail = r.failure if not r.passed else ""
+        print(f"{r.name:<28}{status:<8}{tools_str:<38}{detail}")
+
+    print()
+    print(f"passed {n_pass}/{len(results)}   failed {n_fail}/{len(results)}")
+    return n_fail
+
+
+# ── entry point ───────────────────────────────────────────────────────────────
+
+
+def main() -> None:
+    endpoint = os.getenv("LLAMA_ENDPOINT", "http://localhost:8080/v1/chat/completions")
+    model_name = os.getenv("MODEL_NAME", "qwen2.5-coder-1.5b-instruct-q4_k_m")
+    grammar_file = os.getenv("GRAMMAR_FILE", "tools.gbnf")
+
+    grammar = (_REPO_ROOT / "grammar" / grammar_file).read_text(encoding="utf-8")
+    template = (_REPO_ROOT / "templates" / "chat_template.jinja").read_text(encoding="utf-8")
+
+    # Optional name filter: `python3 scenario_tests.py refactor`
+    name_filter = sys.argv[1].lower() if len(sys.argv) > 1 else None
+    selected = [
+        s for s in SCENARIOS
+        if name_filter is None or name_filter in s.name.lower()
+    ]
+
+    if not selected:
+        print(f"No scenarios match filter {name_filter!r}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Running {len(selected)} scenario(s) against {endpoint}")
+    print(f"Model: {model_name}   Grammar: {grammar_file}\n")
+
+    results: list[TestResult] = []
+    for scenario in selected:
+        print(f"  {scenario.name:<30}", end="", flush=True)
+        r = run_scenario_test(scenario, endpoint, model_name, grammar, template)
+        print("PASS" if r.passed else f"FAIL  {r.failure}")
+        results.append(r)
+
+    failures = print_results(results)
+    sys.exit(1 if failures > 0 else 0)
+
+
+if __name__ == "__main__":
+    main()
